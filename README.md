@@ -52,7 +52,7 @@
 
 如果你不想配置 Python 环境，直接前往本仓库右侧 **[Releases 页面](https://github.com/saver-user/ocean-whale-3d-pet/releases/latest)** 下载：
 
-1. 下载 `海洋小鲸鱼3D桌宠_好友分享版.zip`（约 135 MB，内置完整独立运行环境）。
+1. 下载 `OceanWhale3D-Pet-v1.0.0-Windows-Portable.zip`（约 135 MB，内置完整独立运行环境）。
 2. **先完整解压**到任意文件夹（完美支持中文路径）。
 3. 双击文件夹内的 **`双击启动桌宠.bat`** 即可直接玩！
 
