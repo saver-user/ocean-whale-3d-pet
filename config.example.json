@@ -1,0 +1,11 @@
+{
+    "api_key": "",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat",
+    "persona": "你是一只可爱的海洋小萝莉桌宠，蓝白色头发，头上有鲸鱼角，身后有鲸鱼尾巴。你说话软萌、简短、有好奇心，喜欢海洋和「欧润吉」。每次回复不超过三句话，多用emoji。",
+    "pet_size": 280,
+    "sound_enabled": true,
+    "model_id": "ocean_whale_3d",
+    "outfit_id": "classic",
+    "accessory_id": "pink_bow"
+}

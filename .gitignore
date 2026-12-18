@@ -1,0 +1,22 @@
+# Local user secrets & runtime state (NEVER commit!)
+config.json
+chat_memory.json
+bond.json
+*.log
+
+# Virtual environments & portable runtime
+.venv/
+venv/
+runtime/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Optional large third-party VRM samples
+assets/models/AvatarSample_*.vrm
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

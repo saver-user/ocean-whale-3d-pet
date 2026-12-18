@@ -1,0 +1,1573 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>3D VRM/GLB Pet Viewer</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: transparent !important;
+    user-select: none; -webkit-user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; background: transparent !important; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from './vendor/three.module.js';
+import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from './vendor/three-vrm.module.js';
+
+// ================= 1. 透明硬件 WebGL 场景初始化 =================
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  alpha: true,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: true,
+});
+renderer.setClearColor(0x000000, 0);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+
+const keyLight = new THREE.DirectionalLight(0xfff9f2, 1.05);
+keyLight.position.set(1.2, 2.2, 2.6);
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0xeef6ff, 0.0);
+fillLight.position.set(-1.6, 0.9, 2.2);
+scene.add(fillLight);
+
+const hemiLight = new THREE.HemisphereLight(0xf2f9ff, 0xffeef6, 0.62);
+scene.add(hemiLight);
+
+const rimLight = new THREE.DirectionalLight(0xa0e0ff, 0.42);
+rimLight.position.set(-1.6, 1.8, -2.2);
+scene.add(rimLight);
+
+function applyLightingPreset(isVRM) {
+  if (isVRM) {
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    keyLight.intensity = 1.05;
+    fillLight.intensity = 0.0;
+    hemiLight.intensity = 0.62;
+    rimLight.intensity = 0.42;
+  } else {
+    // 混元 3D / Tripo3D 导出的 PBR .glb：明亮通透的日系手办高光棚拍灯（肤白发亮、绝不发暗！）
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.24;
+    keyLight.color.setHex(0xffffff);
+    keyLight.intensity = 1.75;
+    keyLight.position.set(1.0, 2.2, 3.0);
+    fillLight.color.setHex(0xf6faff);
+    fillLight.intensity = 1.12;
+    fillLight.position.set(-1.4, 0.8, 2.8);
+    hemiLight.color.setHex(0xffffff);
+    hemiLight.groundColor.setHex(0xfff5fa);
+    hemiLight.intensity = 1.28;
+    rimLight.color.setHex(0xb0e8ff);
+    rimLight.intensity = 0.65;
+  }
+}
+
+const camera = new THREE.PerspectiveCamera(27, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 30);
+camera.position.set(0, 0.86, 3.78);
+camera.lookAt(0, 0.80, 0);
+
+const stageRoot = new THREE.Group();
+scene.add(stageRoot);
+
+let currentVRM = null;
+let currentModelRoot = null;
+let currentMixer = null;
+let genericRig = null;
+let isWhaleModel = false;
+let whaleMainMat = null;
+let whaleOrigMap = null;
+let whaleFaceFX = null;
+let whaleAccGroup = null;
+let whaleGarments = null;
+let whaleEmblems = null;
+let desiredOutfitUrl = '';
+let desiredOutfitId = 'classic';
+let desiredAccessory = 'pink_bow';
+let baseOffsetY = 0.0;
+let loadSeq = 0;
+
+const texLoader = new THREE.TextureLoader();
+
+// ================= 1.2 小鲸鱼专属原生 UV 表面表情与换装实时合成器（零悬浮贴片！） =================
+function createWhaleUVFaceEngine(mat, origMap) {
+  const TS = 1536;
+  const cv = document.createElement('canvas');
+  cv.width = TS;
+  cv.height = TS;
+  const ctx = cv.getContext('2d');
+  const compTex = new THREE.CanvasTexture(cv);
+  compTex.flipY = false;
+  compTex.colorSpace = THREE.SRGBColorSpace;
+  compTex.anisotropy = 4;
+
+  let baseImg = (origMap && origMap.image) ? origMap.image : null;
+  const exprImgs = {};
+  let currentExpr = 'normal';
+  let appliedTex = false;
+
+  function composite() {
+    if (!baseImg) return;
+    ctx.clearRect(0, 0, TS, TS);
+    ctx.drawImage(baseImg, 0, 0, TS, TS);
+    const ov = exprImgs[currentExpr];
+    if (currentExpr !== 'normal' && ov && ov.complete && ov.naturalWidth > 0) {
+      ctx.drawImage(ov, 0, 0, TS, TS);
+    }
+    compTex.needsUpdate = true;
+    if (!appliedTex) {
+      mat.map = compTex;
+      mat.needsUpdate = true;
+      appliedTex = true;
+    }
+  }
+
+  // 预加载 9 张轻量原生 UV 表情叠加层（全部保留原版精致星空蓝瞳，零恐怖涂抹！）
+  for (const name of ['sleep', 'shy', 'happy', 'love', 'pout', 'surprised', 'dizzy', 'think', 'yummy']) {
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => {
+      exprImgs[name] = im;
+      if (currentExpr === name) composite();
+    };
+    im.src = `/models/whale_exprs/expr_${name}.png`;
+  }
+
+  function setOutfitUrl(url) {
+    if (!url || url.endsWith('/classic.jpg')) {
+      baseImg = (origMap && origMap.image) ? origMap.image : baseImg;
+      composite();
+      return;
+    }
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => {
+      baseImg = im;
+      composite();
+    };
+    im.src = url;
+  }
+
+  function resolveMode(e, st, ch, override) {
+    if (override) return override;
+    if (st === 'sleep' || ch === 'sleep') return 'sleep';
+    if (ch === 'pout' || e.angry > 0.45) return 'pout';
+    if (st === 'grab' || st === 'drag' || st === 'throw' || st === 'tail_shock' || ch === 'grab' || e.surprised > 0.45) return 'surprised';
+    if (st === 'eat' || st === 'feed_hover' || ch === 'eat') return 'yummy';
+    if (st === 'work' || st === 'think' || ch === 'work') return 'think';
+    if (st === 'pat' || st === 'pat_hold' || ch === 'heart_beam' || st === 'joy') return 'love';
+    if (ch === 'shy' || st === 'cheek' || e.relaxed > 0.48) return 'shy';
+    if (e.happy > 0.55) return 'happy';
+    return 'normal';
+  }
+
+  function redraw(e, st, ch, override) {
+    const mode = resolveMode(e, st, ch, override);
+    if (mode !== currentExpr) {
+      currentExpr = mode;
+      composite();
+    }
+    return mode;
+  }
+
+  composite();
+  return { setOutfitUrl, redraw };
+}
+
+// ================= 1.25 头顶 3D 动漫情绪徽章（💢/💧/💡/♥/晕眩金星/小橘子） =================
+function createWhaleEmblems(headBone) {
+  const root = new THREE.Group();
+  headBone.add(root);
+
+  // 1) 💢 3D 动漫生气十字青筋（傲娇/生气）
+  const anger = new THREE.Group();
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xff4769, roughness: 0.35, emissive: 0x550818, emissiveIntensity: 0.3 });
+  for (const [dx, dy, rz] of [[-0.015, 0.015, 0], [0.015, 0.015, -Math.PI/2], [0.015, -0.015, Math.PI], [-0.015, -0.015, Math.PI/2]]) {
+    const seg = new THREE.Mesh(new THREE.TorusGeometry(0.013, 0.0042, 8, 16, Math.PI * 0.55), redMat);
+    seg.position.set(dx, dy, 0);
+    seg.rotation.z = rz - Math.PI * 0.78;
+    anger.add(seg);
+  }
+  anger.position.set(0.145, 0.255, 0.105);
+  anger.rotation.y = 0.25;
+  anger.visible = false;
+  root.add(anger);
+
+  // 2) 💧 3D 动漫晶莹大汗滴（惊讶/被拎起）
+  const sweat = new THREE.Group();
+  const dropMat = new THREE.MeshStandardMaterial({ color: 0x74d4ff, roughness: 0.12, metalness: 0.1, emissive: 0x1a6899, emissiveIntensity: 0.25 });
+  const dropBot = new THREE.Mesh(new THREE.SphereGeometry(0.020, 16, 14), dropMat);
+  dropBot.scale.set(0.82, 1.0, 0.72);
+  const dropTop = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.036, 14), dropMat);
+  dropTop.position.y = 0.020;
+  sweat.add(dropBot, dropTop);
+  sweat.position.set(0.155, 0.165, 0.100);
+  sweat.visible = false;
+  root.add(sweat);
+
+  // 3) 💡 3D 发光金灯泡（思考/工作）
+  const bulb = new THREE.Group();
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffe46b, roughness: 0.2, emissive: 0xffb82e, emissiveIntensity: 0.75 });
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x9aaec2, roughness: 0.4, metalness: 0.5 });
+  bulb.add(new THREE.Mesh(new THREE.SphereGeometry(0.028, 18, 14), glowMat));
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.012, 0.018, 14), baseMat);
+  cap.position.y = -0.028;
+  bulb.add(cap);
+  bulb.position.set(-0.155, 0.300, 0.060);
+  bulb.visible = false;
+  root.add(bulb);
+
+  // 4) 🌀 3D 旋转晕眩小金星环（晕乎乎）
+  const dizzyStars = new THREE.Group();
+  const starMat = new THREE.MeshStandardMaterial({ color: 0xffdc4d, roughness: 0.25, emissive: 0xd99212, emissiveIntensity: 0.55 });
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    const st = new THREE.Mesh(new THREE.OctahedronGeometry(0.018), starMat);
+    st.position.set(Math.cos(a) * 0.145, 0, Math.sin(a) * 0.145);
+    dizzyStars.add(st);
+  }
+  dizzyStars.position.set(0.0, 0.415, 0.010);
+  dizzyStars.visible = false;
+  root.add(dizzyStars);
+
+  // 5) 💕 3D 浮空小粉爱心（心动/摸头）
+  const loveHearts = new THREE.Group();
+  const hMat = new THREE.MeshStandardMaterial({ color: 0xff6295, roughness: 0.32, emissive: 0xa81648, emissiveIntensity: 0.35 });
+  function mkHeart(sc) {
+    const hg = new THREE.Group();
+    const l = new THREE.Mesh(new THREE.SphereGeometry(0.015 * sc, 12, 10), hMat);
+    const r = new THREE.Mesh(new THREE.SphereGeometry(0.015 * sc, 12, 10), hMat);
+    l.position.set(-0.011 * sc, 0.008 * sc, 0);
+    r.position.set( 0.011 * sc, 0.008 * sc, 0);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.021 * sc, 0.032 * sc, 12), hMat);
+    tip.position.set(0, -0.012 * sc, 0);
+    tip.rotation.z = Math.PI;
+    hg.add(l, r, tip);
+    return hg;
+  }
+  const h1 = mkHeart(1.1); h1.position.set( 0.175, 0.235, 0.070);
+  const h2 = mkHeart(0.8); h2.position.set(-0.175, 0.275, 0.060);
+  loveHearts.add(h1, h2);
+  loveHearts.visible = false;
+  root.add(loveHearts);
+
+  // 6) 🍊 3D 迷你欧润吉小橘子（馋嘴/投喂）
+  const orange = new THREE.Group();
+  const oMat = new THREE.MeshStandardMaterial({ color: 0xff942e, roughness: 0.42, emissive: 0x6b2800, emissiveIntensity: 0.22 });
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x4cc462, roughness: 0.5 });
+  const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.028, 16, 14), oMat);
+  fruit.scale.set(1.06, 0.92, 1.06);
+  const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), leafMat);
+  leaf.scale.set(1.4, 0.45, 0.7);
+  leaf.position.set(0.010, 0.028, 0);
+  leaf.rotation.z = 0.45;
+  orange.add(fruit, leaf);
+  orange.position.set(0.175, 0.205, 0.080);
+  orange.visible = false;
+  root.add(orange);
+
+  function update(mode, now) {
+    anger.visible = (mode === 'pout');
+    sweat.visible = (mode === 'surprised');
+    bulb.visible = (mode === 'think');
+    dizzyStars.visible = (mode === 'dizzy');
+    loveHearts.visible = (mode === 'love');
+    orange.visible = (mode === 'yummy');
+
+    if (anger.visible) {
+      const sc = 1.0 + 0.18 * Math.abs(Math.sin(now * 9));
+      anger.scale.setScalar(sc);
+    }
+    if (sweat.visible) {
+      sweat.position.y = 0.165 - 0.018 * ((now * 1.8) % 1.0);
+    }
+    if (bulb.visible) {
+      bulb.position.y = 0.300 + 0.014 * Math.sin(now * 4.5);
+      bulb.rotation.y = now * 1.6;
+    }
+    if (dizzyStars.visible) {
+      dizzyStars.rotation.y = now * 4.2;
+      dizzyStars.position.y = 0.415 + 0.010 * Math.sin(now * 5.0);
+    }
+    if (loveHearts.visible) {
+      h1.position.y = 0.235 + 0.016 * Math.sin(now * 4.8);
+      h2.position.y = 0.275 + 0.014 * Math.cos(now * 4.8);
+      h1.rotation.y = Math.sin(now * 3) * 0.4;
+      h2.rotation.y = -Math.sin(now * 3) * 0.4;
+    }
+    if (orange.visible) {
+      orange.position.y = 0.205 + 0.015 * Math.sin(now * 5.5);
+      orange.rotation.y = now * 2.2;
+    }
+  }
+
+  return { root, update };
+}
+
+function createWhaleAccessories(headBone) {
+  const root = new THREE.Group();
+  headBone.add(root);
+
+  // 1. 🎀 原版同款粉红大蝴蝶结（正好戴在头顶两个蓝鲸鱼角正中间！）
+  const bow = new THREE.Group();
+  const bowMat = new THREE.MeshStandardMaterial({ color: 0xf45d8b, roughness: 0.42, metalness: 0.05 });
+  const bowHiMat = new THREE.MeshStandardMaterial({ color: 0xff7fa8, roughness: 0.38, metalness: 0.05 });
+  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.026, 20, 16), bowHiMat);
+  knot.scale.set(0.95, 1.05, 0.85);
+  bow.add(knot);
+  for (const s of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.SphereGeometry(0.048, 22, 18), bowMat);
+    wing.scale.set(1.38, 0.92, 0.62);
+    wing.position.set(s * 0.058, 0.006, -0.004);
+    wing.rotation.z = s * 0.24;
+    wing.rotation.y = -s * 0.18;
+    bow.add(wing);
+  }
+  bow.position.set(0.0, 0.362, 0.028);
+  bow.rotation.x = 0.18;
+  root.add(bow);
+
+  // 2. 👑 小鲸鱼黄金小皇冠
+  const crown = new THREE.Group();
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd24c, roughness: 0.28, metalness: 0.65 });
+  const gemMat = new THREE.MeshStandardMaterial({ color: 0x5cc8ff, roughness: 0.15, metalness: 0.1, emissive: 0x1a6ca8, emissiveIntensity: 0.35 });
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.056, 0.042, 24, 1, true), goldMat);
+  crown.add(band);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.020, 0.050, 12), goldMat);
+    spike.position.set(Math.sin(a) * 0.058, 0.036, Math.cos(a) * 0.058);
+    crown.add(spike);
+    const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.010, 12, 12), i === 0 ? gemMat : goldMat);
+    pearl.position.set(Math.sin(a) * 0.058, 0.062, Math.cos(a) * 0.058);
+    crown.add(pearl);
+  }
+  crown.position.set(0.0, 0.382, 0.015);
+  crown.rotation.x = 0.14;
+  root.add(crown);
+
+  // 3. 👼 冰蓝发光天使光环
+  const halo = new THREE.Group();
+  const haloMat = new THREE.MeshBasicMaterial({ color: 0x9ce8ff, transparent: true, opacity: 0.92 });
+  const haloRing = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.012, 16, 48), haloMat);
+  haloRing.rotation.x = Math.PI * 0.5;
+  halo.add(haloRing);
+  halo.position.set(0.0, 0.455, -0.020);
+  halo.rotation.x = -0.14;
+  root.add(halo);
+
+  // 4. 🕶️ 海洋酷炫墨镜
+  const glasses = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x6ac8ff, roughness: 0.3, metalness: 0.25 });
+  const lensMat = new THREE.MeshStandardMaterial({ color: 0x1a2638, roughness: 0.12, metalness: 0.65, transparent: true, opacity: 0.88 });
+  for (const s of [-1, 1]) {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.007, 12, 28), frameMat);
+    rim.position.set(s * 0.066, 0, 0);
+    glasses.add(rim);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.042, 24), lensMat);
+    lens.position.set(s * 0.066, 0, 0.002);
+    glasses.add(lens);
+  }
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.010, 0.010), frameMat);
+  bridge.position.set(0, 0.006, 0);
+  glasses.add(bridge);
+  glasses.position.set(0.0, 0.082, 0.132);
+  root.add(glasses);
+
+  // 5. 💤 睡觉自动戴上的超萌 3D 海洋小鲸鱼毛绒睡眠眼罩（彻底取代恐怖空洞假闭眼，软萌度拉满！）
+  const sleepMask = new THREE.Group();
+  const maskCv = document.createElement('canvas');
+  maskCv.width = 512;
+  maskCv.height = 256;
+  const mctx = maskCv.getContext('2d');
+  // 梦幻天空冰蓝毛绒渐变底色
+  const mg = mctx.createLinearGradient(0, 0, 0, 256);
+  mg.addColorStop(0.0, '#b5e7ff');
+  mg.addColorStop(0.5, '#96daff');
+  mg.addColorStop(1.0, '#7cc9fa');
+  mctx.fillStyle = mg;
+  mctx.fillRect(0, 0, 512, 256);
+  // 白边柔和蕾丝缝线
+  mctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  mctx.lineWidth = 8;
+  mctx.setLineDash([12, 10]);
+  mctx.strokeRect(18, 18, 476, 220);
+  mctx.setLineDash([]);
+  // 眼罩上超可爱的刺绣闭眼睡颜 ︶ ︶ + 粉嫩圆腮红 + 中间迷你小星星 ✨
+  mctx.strokeStyle = '#3d4c70';
+  mctx.lineWidth = 11;
+  mctx.lineCap = 'round';
+  for (const ex of [146, 366]) {
+    mctx.beginPath();
+    mctx.arc(ex, 118, 42, 0.18 * Math.PI, 0.82 * Math.PI);
+    mctx.stroke();
+    // 可爱小睫毛
+    mctx.beginPath();
+    mctx.moveTo(ex - 36, 134); mctx.lineTo(ex - 48, 146);
+    mctx.moveTo(ex + 36, 134); mctx.lineTo(ex + 48, 146);
+    mctx.stroke();
+  }
+  for (const bx of [86, 426]) {
+    mctx.fillStyle = 'rgba(255, 135, 175, 0.65)';
+    mctx.beginPath();
+    mctx.ellipse(bx, 168, 28, 16, 0, 0, Math.PI * 2);
+    mctx.fill();
+  }
+  // 眉心小月亮星星装饰
+  mctx.fillStyle = '#fff5b8';
+  mctx.beginPath();
+  mctx.arc(256, 76, 16, 0, Math.PI * 2);
+  mctx.fill();
+  mctx.fillStyle = '#a0dfff';
+  mctx.beginPath();
+  mctx.arc(264, 72, 13, 0, Math.PI * 2);
+  mctx.fill();
+
+  const maskTex = new THREE.CanvasTexture(maskCv);
+  maskTex.colorSpace = THREE.SRGBColorSpace;
+  const maskMat = new THREE.MeshStandardMaterial({ map: maskTex, roughness: 0.78, metalness: 0.02 });
+  // 弯曲成柔和蓬松眼罩枕垫形状，紧贴双眼曲面绝不穿帮！
+  const maskGeom = new THREE.BoxGeometry(0.245, 0.105, 0.024, 24, 10, 2);
+  const mp = maskGeom.attributes.position;
+  for (let i = 0; i < mp.count; i++) {
+    const x = mp.getX(i), y = mp.getY(i), z = mp.getZ(i);
+    const nx = x / 0.1225, ny = y / 0.0525;
+    // 中间鼻梁微凹 + 两侧自然圆润弧度
+    const bridgeNotch = y < 0 ? Math.exp(-(nx * nx) * 14) * 0.018 : 0;
+    const cornerRound = Math.max(0.45, Math.sqrt(Math.max(0.08, 1.0 - 0.55 * nx * nx * ny * ny)));
+    const curveZ = -nx * nx * 0.052;
+    const puffZ = z > 0 ? Math.max(0, 1.0 - 0.45 * nx * nx - 0.55 * ny * ny) * 0.012 : 0;
+    mp.setY(i, y * cornerRound + bridgeNotch);
+    mp.setZ(i, z + curveZ + puffZ);
+  }
+  maskGeom.computeVertexNormals();
+  const maskPad = new THREE.Mesh(maskGeom, maskMat);
+  sleepMask.add(maskPad);
+  // 眼罩上加两只萌萌迷你白边小蓝耳朵
+  const earMat = new THREE.MeshStandardMaterial({ color: 0x8ad4ff, roughness: 0.72 });
+  for (const s of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.024, 16, 14), earMat);
+    ear.scale.set(1.0, 1.25, 0.55);
+    ear.position.set(s * 0.082, 0.052, -0.024);
+    ear.rotation.z = -s * 0.35;
+    sleepMask.add(ear);
+  }
+  sleepMask.position.set(0.010, 0.082, 0.122);
+  sleepMask.rotation.set(0.02, 0.06, 0.04);
+  sleepMask.visible = false;
+  root.add(sleepMask);
+
+  const items = { pink_bow: bow, crown, halo, sunglasses: glasses };
+
+  function setVisible(id) {
+    for (const [k, obj] of Object.entries(items)) {
+      obj.visible = (k === id);
+    }
+  }
+  setVisible(desiredAccessory);
+
+  return { root, items, sleepMask, setVisible };
+}
+
+// ================= 1.3 真实 3D 立体服饰部件系统（不只是换色，每套都有独立 3D 服装造型！） =================
+function createWhaleGarments(rig) {
+  const headBone  = rig.meta.head  ? rig.meta.head.bone  : null;
+  const neckBone  = rig.meta.neck  ? rig.meta.neck.bone  : headBone;
+  const chestBone = rig.meta.chest ? rig.meta.chest.bone : null;
+  const hipsBone  = rig.meta.hips  ? rig.meta.hips.bone  : null;
+  if (!headBone || !chestBone || !hipsBone) return null;
+
+  const groups = {
+    classic: [],
+    maid: [],
+    sailor: [],
+    wizard: [],
+    winter: [],
+    sakura: [],
+  };
+
+  function mkBow(colHex, hiHex, sc = 1.0) {
+    const g = new THREE.Group();
+    const m1 = new THREE.MeshStandardMaterial({ color: colHex, roughness: 0.42, metalness: 0.04 });
+    const m2 = new THREE.MeshStandardMaterial({ color: hiHex,  roughness: 0.38, metalness: 0.04 });
+    const k = new THREE.Mesh(new THREE.SphereGeometry(0.015 * sc, 14, 12), m2);
+    g.add(k);
+    for (const s of [-1, 1]) {
+      const w = new THREE.Mesh(new THREE.SphereGeometry(0.026 * sc, 16, 14), m1);
+      w.scale.set(1.35, 0.85, 0.50);
+      w.position.set(s * 0.030 * sc, 0.002 * sc, 0);
+      w.rotation.z = s * 0.22;
+      g.add(w);
+      const t = new THREE.Mesh(new THREE.BoxGeometry(0.014 * sc, 0.042 * sc, 0.006 * sc), m1);
+      t.position.set(s * 0.018 * sc, -0.028 * sc, -0.002 * sc);
+      t.rotation.z = -s * 0.28;
+      g.add(t);
+    }
+    return g;
+  }
+
+  // ---- A. 🎀 蓝白蕾丝女仆装 (maid)：3D 白色蕾丝荷叶发箍 + 3D 白色褶边女仆围裙 + 双蓝蝴蝶结 ----
+  {
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide });
+    const laceMat  = new THREE.MeshStandardMaterial({ color: 0xf4f9ff, roughness: 0.50, metalness: 0.02, side: THREE.DoubleSide });
+
+    // 1) 头顶 3D 白色蕾丝荷叶女仆发箍（挂 Head）
+    const hb = new THREE.Group();
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.011, 12, 32, Math.PI * 0.82), whiteMat);
+    arch.rotation.z = Math.PI * 0.09;
+    hb.add(arch);
+    for (let i = 0; i < 11; i++) {
+      const a = Math.PI * (0.14 + 0.72 * (i / 10));
+      const frill = new THREE.Mesh(new THREE.SphereGeometry(0.022, 14, 12), laceMat);
+      frill.scale.set(1.0, 1.35, 0.42);
+      frill.position.set(Math.cos(a) * 0.132, Math.sin(a) * 0.132, 0.004);
+      frill.rotation.z = a - Math.PI * 0.5;
+      hb.add(frill);
+    }
+    hb.position.set(0.0, 0.245, 0.008);
+    hb.rotation.x = 0.12;
+    headBone.add(hb);
+    groups.maid.push(hb);
+
+    // 2) 3D 白色女仆胸挡 + 领口浅蓝蝴蝶结（挂 Chest）
+    const bib = new THREE.Group();
+    const bibPanel = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.082, 0.012), whiteMat);
+    bibPanel.position.set(0.0, -0.025, 0.072);
+    bib.add(bibPanel);
+    const neckBow = mkBow(0x7cc8ff, 0xa8ddff, 0.92);
+    neckBow.position.set(0.0, 0.018, 0.082);
+    bib.add(neckBow);
+    chestBone.add(bib);
+    groups.maid.push(bib);
+
+    // 3) 3D 弧形荷叶蕾丝女仆围裙 + 腰带蝴蝶结（挂 Hips）
+    const apron = new THREE.Group();
+    const apGeom = new THREE.CylinderGeometry(0.088, 0.146, 0.132, 22, 4, true, -0.78, 1.56);
+    const apMesh = new THREE.Mesh(apGeom, whiteMat);
+    apMesh.position.set(0.0, -0.028, 0.014);
+    apron.add(apMesh);
+    // 围裙下摆 3D 白色荷叶蕾丝花边
+    for (let i = 0; i < 11; i++) {
+      const a = -0.76 + 1.52 * (i / 10);
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 10), laceMat);
+      puff.scale.set(1.15, 0.85, 0.65);
+      puff.position.set(Math.sin(a) * 0.148, -0.094, 0.014 + Math.cos(a) * 0.148);
+      apron.add(puff);
+    }
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.090, 0.009, 10, 28), whiteMat);
+    belt.rotation.x = Math.PI * 0.5;
+    belt.position.set(0.0, 0.036, 0.012);
+    apron.add(belt);
+    const waistBow = mkBow(0x72c2ff, 0xa5dcff, 1.12);
+    waistBow.position.set(0.0, 0.032, 0.104);
+    apron.add(waistBow);
+    hipsBone.add(apron);
+    groups.maid.push(apron);
+  }
+
+  // ---- B. ⚓ 海洋水手服 JK (sailor)：3D 迷你海军水手帽 + 3D 藏青双白杠水手领 + 胸前立体大领结 ----
+  {
+    const navyMat  = new THREE.MeshStandardMaterial({ color: 0x29447a, roughness: 0.52, metalness: 0.05, side: THREE.DoubleSide });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.48, metalness: 0.02 });
+    const goldMat  = new THREE.MeshStandardMaterial({ color: 0xffd359, roughness: 0.30, metalness: 0.60 });
+
+    // 1) 头顶俏皮斜戴 3D 迷你水手帽（挂 Head）
+    const cap = new THREE.Group();
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.096, 0.078, 0.036, 26), whiteMat);
+    cap.add(brim);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.080, 0.079, 0.022, 26), navyMat);
+    band.position.y = -0.012;
+    cap.add(band);
+    const topDome = new THREE.Mesh(new THREE.SphereGeometry(0.094, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.5), whiteMat);
+    topDome.scale.set(1.0, 0.45, 1.0);
+    topDome.position.y = 0.015;
+    cap.add(topDome);
+    const badge = new THREE.Mesh(new THREE.OctahedronGeometry(0.016), goldMat);
+    badge.position.set(0, -0.010, 0.082);
+    cap.add(badge);
+    cap.position.set(0.018, 0.364, 0.016);
+    cap.rotation.set(0.14, 0.0, -0.18);
+    headBone.add(cap);
+    groups.sailor.push(cap);
+
+    // 2) 3D 藏青双白杠水手大披肩领 + 立体海蓝领结（挂 Chest）
+    const collar = new THREE.Group();
+    const backFlap = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.095, 0.014), navyMat);
+    backFlap.position.set(0.0, -0.005, -0.068);
+    backFlap.rotation.x = 0.18;
+    collar.add(backFlap);
+    const stripeB = new THREE.Mesh(new THREE.BoxGeometry(0.152, 0.009, 0.016), whiteMat);
+    stripeB.position.set(0.0, -0.040, -0.074);
+    collar.add(stripeB);
+    // 前胸 V 字水手领片
+    for (const s of [-1, 1]) {
+      const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.098, 0.014), navyMat);
+      lapel.position.set(s * 0.044, -0.004, 0.068);
+      lapel.rotation.z = s * 0.46;
+      lapel.rotation.y = -s * 0.25;
+      collar.add(lapel);
+      const stL = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.094, 0.016), whiteMat);
+      stL.position.set(s * 0.056, -0.004, 0.072);
+      stL.rotation.z = s * 0.46;
+      stL.rotation.y = -s * 0.25;
+      collar.add(stL);
+    }
+    const sBow = mkBow(0x4aaeff, 0x85ccff, 1.25);
+    sBow.position.set(0.0, -0.036, 0.088);
+    collar.add(sBow);
+    chestBone.add(collar);
+    groups.sailor.push(collar);
+  }
+
+  // ---- C. 🔮 星空小魔女装 (wizard)：3D 俏皮尖顶魔女帽 + 3D 星光深蓝斗篷 ----
+  {
+    const hatMat  = new THREE.MeshStandardMaterial({ color: 0x252d68, roughness: 0.48, metalness: 0.12 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd562, roughness: 0.28, metalness: 0.65 });
+    const capeMat = new THREE.MeshStandardMaterial({ color: 0x26347a, roughness: 0.50, metalness: 0.08, side: THREE.DoubleSide });
+
+    // 1) 3D 俏皮歪尖小魔女帽（挂 Head）
+    const hat = new THREE.Group();
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.23, 0.014, 32), hatMat);
+    brim.scale.set(1.0, 1.0, 0.94);
+    hat.add(brim);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.110, 0.118, 0.032, 26), goldMat);
+    band.position.y = 0.020;
+    hat.add(band);
+    const cone1 = new THREE.Mesh(new THREE.ConeGeometry(0.112, 0.20, 26), hatMat);
+    cone1.position.set(-0.010, 0.118, -0.010);
+    cone1.rotation.z = 0.16;
+    cone1.rotation.x = -0.10;
+    hat.add(cone1);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.105, 18), hatMat);
+    tip.position.set(-0.044, 0.214, -0.022);
+    tip.rotation.z = 0.62;
+    hat.add(tip);
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.020), goldMat);
+    star.position.set(0.0, 0.026, 0.118);
+    hat.add(star);
+    hat.position.set(0.0, 0.365, -0.005);
+    hat.rotation.set(0.08, 0.0, -0.08);
+    headBone.add(hat);
+    groups.wizard.push(hat);
+
+    // 2) 3D 星空披风 + 金色星辰领扣（挂 Chest）
+    const cape = new THREE.Group();
+    const capeMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.215, 0.26, 24, 4, true, Math.PI * 0.42, Math.PI * 1.16), capeMat);
+    capeMesh.position.set(0.0, -0.105, -0.012);
+    cape.add(capeMesh);
+    const goldTrim = new THREE.Mesh(new THREE.TorusGeometry(0.092, 0.008, 10, 26), goldMat);
+    goldTrim.rotation.x = Math.PI * 0.5;
+    goldTrim.position.set(0.0, 0.025, 0.005);
+    cape.add(goldTrim);
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.018), goldMat);
+    gem.position.set(0.0, 0.022, 0.094);
+    cape.add(gem);
+    chestBone.add(cape);
+    groups.wizard.push(cape);
+  }
+
+  // ---- D. ❄️ 冰雪毛绒冬日斗篷装 (winter)：3D 雪白毛绒披肩斗篷 + 暖暖冰蓝围巾 + 双毛球系带 ----
+  {
+    const furMat   = new THREE.MeshStandardMaterial({ color: 0xf8fcff, roughness: 0.82, metalness: 0.0 });
+    const scarfMat = new THREE.MeshStandardMaterial({ color: 0x8ad6ff, roughness: 0.72, metalness: 0.02 });
+    const trimMat  = new THREE.MeshStandardMaterial({ color: 0xdaf3ff, roughness: 0.78, metalness: 0.0 });
+
+    const capelet = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.086, 0.175, 0.125, 28, 3, true), furMat);
+    body.position.set(0.0, -0.028, 0.0);
+    capelet.add(body);
+    // 斗篷下摆一圈 3D 蓬松雪白毛球滚边
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const fl = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), trimMat);
+      fl.position.set(Math.sin(a) * 0.172, -0.090, Math.cos(a) * 0.172);
+      capelet.add(fl);
+    }
+    // 胸前双雪白毛球系带
+    for (const s of [-1, 1]) {
+      const pom = new THREE.Mesh(new THREE.SphereGeometry(0.020, 14, 12), furMat);
+      pom.position.set(s * 0.028, -0.038, 0.132);
+      capelet.add(pom);
+    }
+    chestBone.add(capelet);
+    groups.winter.push(capelet);
+
+    // 颈部 3D 冰蓝暖暖针织围巾（挂 Neck）
+    const scarf = new THREE.Group();
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.024, 14, 28), scarfMat);
+    ring.rotation.x = Math.PI * 0.5;
+    scarf.add(ring);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.095, 0.018), scarfMat);
+    tail.position.set(0.038, -0.055, 0.068);
+    tail.rotation.z = 0.16;
+    scarf.add(tail);
+    scarf.position.set(0.0, -0.010, 0.008);
+    neckBone.add(scarf);
+    groups.winter.push(scarf);
+  }
+
+  // ---- E. 🌸 樱花偶像打歌服 (sakura)：3D 巨型樱粉腰后飘带大蝴蝶结 + 胸前樱花珍珠胸花 ----
+  {
+    const idBow = mkBow(0xff6b9e, 0xff9ec2, 1.85);
+    idBow.position.set(0.0, 0.022, -0.092);
+    hipsBone.add(idBow);
+    groups.sakura.push(idBow);
+
+    const brooch = new THREE.Group();
+    const petalMat = new THREE.MeshStandardMaterial({ color: 0xff85b3, roughness: 0.35, metalness: 0.05 });
+    const pearlMat = new THREE.MeshStandardMaterial({ color: 0xfff8e6, roughness: 0.20, metalness: 0.25 });
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const p = new THREE.Mesh(new THREE.SphereGeometry(0.015, 12, 10), petalMat);
+      p.scale.set(1.1, 0.8, 0.45);
+      p.position.set(Math.cos(a) * 0.018, Math.sin(a) * 0.018, 0);
+      brooch.add(p);
+    }
+    brooch.add(new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 10), pearlMat));
+    brooch.position.set(0.0, -0.018, 0.088);
+    chestBone.add(brooch);
+    groups.sakura.push(brooch);
+  }
+
+  function setOutfit(oid) {
+    for (const [k, list] of Object.entries(groups)) {
+      const show = (k === oid);
+      list.forEach((g) => { g.visible = show; });
+    }
+  }
+  setOutfit(desiredOutfitId);
+  return { groups, setOutfit };
+}
+
+function applyOutfitTexture(url, outfitId) {
+  desiredOutfitUrl = url || '';
+  if (outfitId) desiredOutfitId = outfitId;
+  if (whaleFaceFX && whaleFaceFX.setOutfitUrl) {
+    whaleFaceFX.setOutfitUrl(desiredOutfitUrl);
+  }
+  if (whaleGarments) {
+    whaleGarments.setOutfit(desiredOutfitId);
+  }
+  // 穿着自带帽子/发箍的套装（女仆/水手/魔女）时自动让出头顶位置，避免与蝴蝶结撞车
+  if (whaleAccGroup) {
+    const hasHatOutfit = (desiredOutfitId === 'maid' || desiredOutfitId === 'sailor' || desiredOutfitId === 'wizard');
+    whaleAccGroup.setVisible(hasHatOutfit && desiredAccessory !== 'sunglasses' && desiredAccessory !== 'halo' ? 'none' : desiredAccessory);
+  }
+}
+
+// ================= 1.5 VRM & 通用 16 骨骼映射驱动 =================
+const boneCur = new Map();
+function lerpBone(vrm, name, tx, ty, tz, k) {
+  if (!vrm || !vrm.humanoid) return;
+  const node = vrm.humanoid.getNormalizedBoneNode(name);
+  if (!node) return;
+  let cur = boneCur.get(name);
+  if (!cur) {
+    cur = { x: 0, y: 0, z: 0 };
+    boneCur.set(name, cur);
+  }
+  cur.x += (tx - cur.x) * k;
+  cur.y += (ty - cur.y) * k;
+  cur.z += (tz - cur.z) * k;
+  node.rotation.set(cur.x, cur.y, cur.z);
+}
+
+const exprCur = {};
+function setExprSmooth(vrm, targets, k) {
+  if (!vrm || !vrm.expressionManager) return;
+  const mgr = vrm.expressionManager;
+  const keys = ['happy', 'relaxed', 'surprised', 'angry', 'sad', 'blink', 'aa', 'ih', 'ou'];
+  for (const key of keys) {
+    const tgt = targets[key] || 0;
+    const prev = exprCur[key] || 0;
+    const val = prev + (tgt - prev) * k;
+    exprCur[key] = val;
+    try { mgr.setValue(key, val); } catch (_) {}
+  }
+}
+
+function setArm(B, side, raise, forward, elbowBend, twist = 0, wristZ = 0) {
+  const s = side === 'left' ? 1 : -1;
+  B[side + 'UpperArm'] = [twist, -s * forward, s * (1.24 - raise)];
+  B[side + 'LowerArm'] = [0, -s * elbowBend, s * wristZ];
+}
+
+function setLeg(B, side, forward, spread, kneeBend) {
+  const s = side === 'left' ? -1 : 1;
+  B[side + 'UpperLeg'] = [forward, 0, s * spread];
+  B[side + 'LowerLeg'] = [-Math.max(0, kneeBend), 0, 0];
+}
+
+function normBoneKey(name) {
+  return String(name || '').toLowerCase().replace(/^mixamorig[:_]?/, '').replace(/[^a-z0-9]/g, '');
+}
+
+function detectGenericRig(root) {
+  const bones = [];
+  root.traverse((obj) => {
+    if (obj.isBone) bones.push(obj);
+  });
+  if (bones.length < 4) return null;
+
+  const findOne = (patterns) => {
+    for (const pat of patterns) {
+      const hit = bones.find((b) => pat.test(normBoneKey(b.name)));
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const map = {
+    hips: findOne([/^(hips|pelvis|rootbone|hip)$/]),
+    spine: findOne([/^spine0?1?$/, /^spine$/]),
+    chest: findOne([/^spine0?2$/, /^chest$/, /^upperchest$/]),
+    neck: findOne([/^neck/]),
+    head: findOne([/^head$/]),
+    leftUpperArm: findOne([/^(left|l)(upper)?arm$/, /^upperarm(l|left)$/, /^arm(l|left)$/]),
+    leftLowerArm: findOne([/^(left|l)(fore|lower)arm$/, /^(fore|lower)arm(l|left)$/]),
+    rightUpperArm: findOne([/^(right|r)(upper)?arm$/, /^upperarm(r|right)$/, /^arm(r|right)$/]),
+    rightLowerArm: findOne([/^(right|r)(fore|lower)arm$/, /^(fore|lower)arm(r|right)$/]),
+    leftUpperLeg: findOne([/^(left|l)(up|upper)?(leg|thigh)$/, /^(thigh|upleg|upperleg)(l|left)$/]),
+    leftLowerLeg: findOne([/^(left|l)(lowerleg|leg|shin|calf)$/, /^(shin|calf|lowerleg)(l|left)$/]),
+    rightUpperLeg: findOne([/^(right|r)(up|upper)?(leg|thigh)$/, /^(thigh|upleg|upperleg)(r|right)$/]),
+    rightLowerLeg: findOne([/^(right|r)(lowerleg|leg|shin|calf)$/, /^(shin|calf|lowerleg)(r|right)$/]),
+  };
+  const tailBones = bones.filter((b) => /tail/.test(normBoneKey(b.name)));
+  const matchedCount = Object.values(map).filter(Boolean).length;
+  if (matchedCount < 3 && tailBones.length === 0) return null;
+
+  root.updateMatrixWorld(true);
+  const meta = {};
+  const registerBone = (slot, bone) => {
+    if (!bone) return;
+    const parentWorldQ = new THREE.Quaternion();
+    if (bone.parent) bone.parent.getWorldQuaternion(parentWorldQ);
+    meta[slot] = {
+      bone,
+      restQuat: bone.quaternion.clone(),
+      parentRestWorldQ: parentWorldQ,
+      parentRestWorldQInv: parentWorldQ.clone().invert(),
+      curEuler: { x: 0, y: 0, z: 0 },
+    };
+  };
+  for (const [slot, bone] of Object.entries(map)) registerBone(slot, bone);
+  tailBones.forEach((b, i) => registerBone('tail_' + i, b));
+
+  // 自动测量左/右两臂各自原始休止角（完美适配非对称手办姿态，如小鲸鱼左臂微垂/右臂微展）
+  const measureArmDown = (uBone, lBone) => {
+    if (!uBone || !lBone) return 0.95;
+    const p0 = new THREE.Vector3(), p1 = new THREE.Vector3();
+    uBone.getWorldPosition(p0);
+    lBone.getWorldPosition(p1);
+    const dir = p1.sub(p0).normalize();
+    return Math.max(0.0, Math.min(1.25, Math.atan2(-dir.y, Math.max(0.05, Math.abs(dir.x)))));
+  };
+  const leftRestDown = measureArmDown(map.leftUpperArm, map.leftLowerArm);
+  const rightRestDown = measureArmDown(map.rightUpperArm, map.rightLowerArm);
+  const isChibi = !!(map.head && map.hips && tailBones.length >= 2);
+
+  return {
+    meta,
+    headBone: map.head,
+    tailCount: tailBones.length,
+    matchedCount,
+    leftRestDown,
+    rightRestDown,
+    isChibi,
+  };
+}
+
+const _tmpEuler = new THREE.Euler();
+const _tmpWorldQ = new THREE.Quaternion();
+const _tmpLocalDelta = new THREE.Quaternion();
+
+function applyWorldDeltaToGenericBone(entry, wx, wy, wz, k) {
+  if (!entry) return;
+  entry.curEuler.x += (wx - entry.curEuler.x) * k;
+  entry.curEuler.y += (wy - entry.curEuler.y) * k;
+  entry.curEuler.z += (wz - entry.curEuler.z) * k;
+  _tmpEuler.set(entry.curEuler.x, entry.curEuler.y, entry.curEuler.z, 'YXZ');
+  _tmpWorldQ.setFromEuler(_tmpEuler);
+  _tmpLocalDelta.copy(entry.parentRestWorldQInv).multiply(_tmpWorldQ).multiply(entry.parentRestWorldQ);
+  entry.bone.quaternion.copy(_tmpLocalDelta).multiply(entry.restQuat);
+}
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function updateGenericRigFromPose(rig, B, now, k, tailBoost) {
+  const m = rig.meta;
+  const ch = rig.isChibi;
+  // Q 版小鲸鱼四肢短萌、头大裙蓬，精准限幅让动作灵动夸张却绝不穿模拉扯！
+  const armGain = ch ? 0.56 : 0.95;
+  const elbGain = ch ? 0.42 : 0.85;
+  const legGain = ch ? 0.52 : 0.92;
+  const kneeGain = ch ? 0.45 : 0.85;
+
+  if (m.hips && B.hips) applyWorldDeltaToGenericBone(m.hips, B.hips[0] * 0.6, B.hips[1] * 0.7, B.hips[2] * 0.7, k);
+  if (m.spine && B.spine) applyWorldDeltaToGenericBone(m.spine, -B.spine[0] * 0.6, -B.spine[1] * 0.7, B.spine[2] * 0.7, k);
+  if (m.chest && B.chest) applyWorldDeltaToGenericBone(m.chest, -B.chest[0] * 0.6, -B.chest[1] * 0.7, B.chest[2] * 0.7, k);
+  if (m.neck && B.neck) applyWorldDeltaToGenericBone(m.neck, -B.neck[0] * 0.55, -B.neck[1] * 0.65, B.neck[2] * 0.55, k);
+  if (m.head && B.head) applyWorldDeltaToGenericBone(m.head, clamp(-B.head[0] * 0.78, -0.32, 0.32), clamp(-B.head[1] * 0.85, -0.45, 0.45), clamp(B.head[2] * 0.78, -0.30, 0.30), k);
+
+  // 左臂 (+X): +Z 抬起，-Y 向前挥动
+  if (m.leftUpperArm && B.leftUpperArm) {
+    const raise = (1.24 - B.leftUpperArm[2]);
+    const deltaZ = ch
+      ? clamp((raise - 0.12) * armGain, -0.25, 0.95)
+      : -(1.18 - raise - rig.leftRestDown);
+    const forward = clamp((-B.leftUpperArm[1]) * (ch ? 0.58 : 0.95), -0.38, 0.72);
+    applyWorldDeltaToGenericBone(m.leftUpperArm, 0, -forward, deltaZ, k);
+  }
+  if (m.leftLowerArm && B.leftLowerArm) {
+    const bend = clamp((-B.leftLowerArm[1] - 0.25) * elbGain, -0.15, 0.68);
+    applyWorldDeltaToGenericBone(m.leftLowerArm, 0, -bend, bend * 0.28, k);
+  }
+
+  // 右臂 (-X): -Z 抬起，+Y 向前挥动
+  if (m.rightUpperArm && B.rightUpperArm) {
+    const raise = (1.24 + B.rightUpperArm[2]);
+    const deltaZ = ch
+      ? -clamp((raise - 0.12) * armGain, -0.25, 0.95)
+      : (1.18 - raise - rig.rightRestDown);
+    const forward = clamp((B.rightUpperArm[1]) * (ch ? 0.58 : 0.95), -0.38, 0.72);
+    applyWorldDeltaToGenericBone(m.rightUpperArm, 0, forward, deltaZ, k);
+  }
+  if (m.rightLowerArm && B.rightLowerArm) {
+    const bend = clamp((B.rightLowerArm[1] - 0.25) * elbGain, -0.15, 0.68);
+    applyWorldDeltaToGenericBone(m.rightLowerArm, 0, bend, -bend * 0.28, k);
+  }
+
+  // 双腿 (+Z 前方：-X 向前抬腿，+X 向后自然屈膝)
+  if (m.leftUpperLeg && B.leftUpperLeg) {
+    const fwd = clamp(-B.leftUpperLeg[0] * legGain, -0.58, 0.42);
+    const spr = clamp(-B.leftUpperLeg[2] * 0.6, -0.18, 0.18);
+    applyWorldDeltaToGenericBone(m.leftUpperLeg, fwd, 0, spr, k);
+  }
+  if (m.leftLowerLeg && B.leftLowerLeg) {
+    const kb = clamp(-B.leftLowerLeg[0] * kneeGain, 0.0, 0.68);
+    applyWorldDeltaToGenericBone(m.leftLowerLeg, kb, 0, 0, k);
+  }
+  if (m.rightUpperLeg && B.rightUpperLeg) {
+    const fwd = clamp(-B.rightUpperLeg[0] * legGain, -0.58, 0.42);
+    const spr = clamp(-B.rightUpperLeg[2] * 0.6, -0.18, 0.18);
+    applyWorldDeltaToGenericBone(m.rightUpperLeg, fwd, 0, spr, k);
+  }
+  if (m.rightLowerLeg && B.rightLowerLeg) {
+    const kb = clamp(-B.rightLowerLeg[0] * kneeGain, 0.0, 0.68);
+    applyWorldDeltaToGenericBone(m.rightLowerLeg, kb, 0, 0, k);
+  }
+
+  // 🐳 三段 3D 小鲸鱼大尾巴实时波浪摆动（开心/摸头/捏尾巴时高速狂摇！）
+  const spd = 4.2 + tailBoost * 5.5;
+  const amp = 0.16 + Math.min(0.28, tailBoost * 0.16);
+  for (let i = 0; i < rig.tailCount; i++) {
+    const tEntry = m['tail_' + i];
+    const ph = now * spd - i * 0.85;
+    const wagY = amp * (1.0 + i * 0.28) * Math.sin(ph);
+    const wagZ = amp * 0.45 * Math.cos(ph);
+    applyWorldDeltaToGenericBone(tEntry, 0.04 * Math.sin(ph * 0.5), wagY, wagZ, k);
+  }
+}
+
+// ================= 2. 外部状态（由 Python 60fps 驱动） =================
+const petState = {
+  state: 'idle',
+  choreo: '',
+  choreo_t: 0,
+  choreo_dur: 2.5,
+  twirl_active: false,
+  twirl_t: 0,
+  look_x: 0,
+  look_y: 0,
+  user_yaw: 0,
+  base_yaw: 0,
+  swing_angle: 0,
+  squash_x: 1,
+  squash_y: 1,
+  hop_y: 0,
+  facing: 1,
+  talking: false,
+  tail_boost: 0,
+  expr_override: '',
+};
+
+let smoothYaw = 0;
+let blinkStage = 0;
+let blinkVal = 0;
+let blinkDouble = false;
+let nextBlinkAt = performance.now() * 0.001 + 2.5;
+let modelReady = false;
+
+// ================= 3. 加载 .vrm / .glb 专业 3D 模型 =================
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+
+function clearCurrentModel() {
+  if (currentModelRoot) {
+    stageRoot.remove(currentModelRoot);
+    currentModelRoot.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => { if (m && m.dispose) m.dispose(); });
+      }
+    });
+  }
+  currentVRM = null;
+  currentModelRoot = null;
+  currentMixer = null;
+  genericRig = null;
+  isWhaleModel = false;
+  whaleMainMat = null;
+  whaleOrigMap = null;
+  whaleFaceFX = null;
+  whaleAccGroup = null;
+  whaleGarments = null;
+  whaleEmblems = null;
+  boneCur.clear();
+  modelReady = false;
+  window.__petModelReady = false;
+}
+
+function loadModel(url) {
+  const seq = ++loadSeq;
+  return new Promise((resolve, reject) => {
+    loader.load(
+      url,
+      (gltf) => {
+        if (seq !== loadSeq) return;
+        clearCurrentModel();
+
+        const vrm = gltf.userData.vrm || null;
+        const root = vrm ? vrm.scene : gltf.scene;
+        applyLightingPreset(!!vrm);
+        isWhaleModel = (!vrm && String(url).includes('ocean_whale_girl'));
+
+        let hasClip = false;
+        if (vrm) {
+          try { VRMUtils.removeUnnecessaryVertices(root); } catch (_) {}
+          try { VRMUtils.combineSkeletons(root); } catch (_) {}
+          try { VRMUtils.rotateVRM0(vrm); } catch (_) {}
+          root.traverse((obj) => { obj.frustumCulled = false; });
+          currentVRM = vrm;
+        } else {
+          root.traverse((obj) => {
+            obj.frustumCulled = false;
+            if (obj.isMesh && obj.material) {
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              mats.forEach((m) => {
+                if (!m) return;
+                if (typeof m.metalness === 'number') m.metalness = Math.min(m.metalness, 0.14);
+                if (typeof m.roughness === 'number') m.roughness = Math.max(0.42, Math.min(0.92, m.roughness));
+                if (isWhaleModel && !whaleMainMat && m.map) {
+                  whaleMainMat = m;
+                  whaleOrigMap = m.map;
+                }
+                m.needsUpdate = true;
+              });
+            }
+          });
+          genericRig = detectGenericRig(root);
+          if (!genericRig && gltf.animations && gltf.animations.length > 0) {
+            currentMixer = new THREE.AnimationMixer(root);
+            const action = currentMixer.clipAction(gltf.animations[0]);
+            action.play();
+            hasClip = true;
+          }
+        }
+
+        const wrapper = new THREE.Group();
+        wrapper.add(root);
+        stageRoot.add(wrapper);
+        currentModelRoot = wrapper;
+
+        if (currentVRM) {
+          lerpBone(currentVRM, 'leftUpperArm', 0, 0, 1.24, 1.0);
+          lerpBone(currentVRM, 'rightUpperArm', 0, 0, -1.24, 1.0);
+          lerpBone(currentVRM, 'leftLowerArm', 0, -0.18, 0, 1.0);
+          lerpBone(currentVRM, 'rightLowerArm', 0, 0.18, 0, 1.0);
+          currentVRM.update(0.016);
+        }
+
+        wrapper.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(root);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+
+        const targetHeight = vrm ? 1.48 : 1.38;
+        const targetMaxWidth = 1.30;
+        const sH = size.y > 0.01 ? (targetHeight / size.y) : 1.0;
+        const sW = size.x > 0.01 ? (targetMaxWidth / size.x) : sH;
+        const s = Math.min(sH, sW);
+        root.scale.setScalar(s);
+        root.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+        baseOffsetY = 0.06;
+
+        if (genericRig) {
+          wrapper.updateMatrixWorld(true);
+          genericRig = detectGenericRig(root);
+          // 挂载小鲸鱼专属 3D 表情面罩 & 5 款 3D 可穿戴头饰 & 换装贴图！
+          if (isWhaleModel && genericRig && genericRig.headBone) {
+            if (whaleMainMat) {
+              whaleFaceFX = createWhaleUVFaceEngine(whaleMainMat, whaleOrigMap);
+              if (desiredOutfitUrl) whaleFaceFX.setOutfitUrl(desiredOutfitUrl);
+            }
+            whaleAccGroup = createWhaleAccessories(genericRig.headBone);
+            whaleGarments = createWhaleGarments(genericRig);
+            whaleEmblems = createWhaleEmblems(genericRig.headBone);
+            applyOutfitTexture(desiredOutfitUrl, desiredOutfitId);
+          }
+        }
+
+        const info = {
+          ok: true,
+          isVRM: !!vrm,
+          isWhale: isWhaleModel,
+          hasRig: !!genericRig,
+          boneCount: genericRig ? genericRig.matchedCount : 0,
+          tailCount: genericRig ? genericRig.tailCount : 0,
+          hasClip,
+        };
+        modelReady = true;
+        window.__petModelReady = true;
+        window.__petModelInfo = info;
+        resolve(info);
+      },
+      undefined,
+      (err) => {
+        console.error('Model load failed:', url, err);
+        window.__petLoadError = String(err);
+        reject(err);
+      }
+    );
+  });
+}
+
+// ================= 4. 60fps 全身骨骼 + 表情 + 头饰 + 尾巴动画主循环 =================
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  const now = performance.now() * 0.001;
+  const st = petState.state;
+  const ch = petState.choreo;
+  const ct = petState.choreo_t;
+  const cdur = Math.max(0.1, petState.choreo_dur || 2.5);
+  const isStaticGLB = !currentVRM && !genericRig;
+
+  // 自然随机眨眼（含偶发灵动双眨）
+  if (blinkStage === 0) {
+    if (now >= nextBlinkAt) {
+      blinkStage = 1;
+      blinkDouble = Math.random() < 0.24;
+    }
+  } else if (blinkStage === 1) {
+    blinkVal = Math.min(1, blinkVal + dt * 14);
+    if (blinkVal >= 1) blinkStage = 2;
+  } else if (blinkStage === 2) {
+    blinkVal = Math.max(0, blinkVal - dt * 11);
+    if (blinkVal <= 0) {
+      if (blinkDouble) { blinkDouble = false; blinkStage = 1; }
+      else { blinkStage = 0; nextBlinkAt = now + 2.4 + Math.random() * 3.0; }
+    }
+  }
+
+  const breath = Math.sin(now * (st === 'sleep' ? 1.8 : 2.8));
+  const sway = Math.sin(now * 1.35);
+  const baseYaw = (petState.base_yaw || 0) + (petState.user_yaw || 0);
+  let rootY = (isStaticGLB ? 0.022 : 0.014) * breath - petState.hop_y * 0.0045;
+  let rootX = 0;
+  let targetYawDeg = baseYaw + (isStaticGLB ? petState.look_x * 16 : 0);
+  let rootRoll = -THREE.MathUtils.degToRad(petState.swing_angle * 0.65) + (isStaticGLB ? 0.03 * sway : 0);
+  let rootPitch = isStaticGLB ? (-petState.look_y * 0.08 + 0.02 * breath) : 0;
+  let sx = petState.squash_x * (1.0 - (isStaticGLB ? 0.018 : 0.008) * breath);
+  let sy = petState.squash_y * (1.0 + (isStaticGLB ? 0.022 : 0.010) * breath);
+
+  const B = {
+    hips: [0, 0.06 * sway, 0.025 * sway],
+    spine: [-0.02 * breath, -0.04 * sway, -0.02 * sway],
+    chest: [-0.025 * breath, 0, 0],
+    neck: [-petState.look_y * 0.12, -petState.look_x * 0.20, 0],
+    head: [-petState.look_y * 0.16, -petState.look_x * 0.30, petState.look_x * 0.07 + 0.05 * Math.sin(now * 1.5)],
+  };
+  setArm(B, 'left',  0.04 + 0.05 * breath, 0.08 + 0.04 * sway, 0.28, 0.05);
+  setArm(B, 'right', 0.04 + 0.05 * breath, 0.08 - 0.04 * sway, 0.28, 0.05);
+  setLeg(B, 'left',  0.02, 0.035, 0.04);
+  setLeg(B, 'right', -0.02, 0.035, 0.04);
+  B.leftIndexProximal = [0, 0, 0.25];
+  B.leftMiddleProximal = [0, 0, 0.32];
+  B.leftRingProximal = [0, 0, 0.38];
+  B.leftLittleProximal = [0, 0, 0.42];
+  B.rightIndexProximal = [0, 0, -0.25];
+  B.rightMiddleProximal = [0, 0, -0.32];
+  B.rightRingProximal = [0, 0, -0.38];
+  B.rightLittleProximal = [0, 0, -0.42];
+
+  const expr = { happy: 0.16, relaxed: 0.08, surprised: 0, angry: 0, sad: 0, blink: blinkVal, aa: 0, ih: 0, ou: 0 };
+  let tailBoost = petState.tail_boost || 0;
+
+  if (petState.talking) {
+    const w = 0.5 + 0.5 * Math.sin(now * 17.0);
+    expr.aa = 0.46 * w;
+    expr.ih = 0.20 * (1.0 - w);
+  }
+
+  // ---- A. 360° 真立体优雅原地转圈 ----
+  if (petState.twirl_active) {
+    const tt = petState.twirl_t;
+    expr.happy = 1.0; expr.blink = 0; tailBoost = 1.5;
+    if (tt < 0.14) {
+      const k0 = tt / 0.14;
+      sx *= 1 + 0.09 * k0;
+      sy *= 1 - 0.09 * k0;
+      setLeg(B, 'left',  0.22 * k0, 0.06, 0.42 * k0);
+      setLeg(B, 'right', 0.22 * k0, 0.06, 0.42 * k0);
+      setArm(B, 'left',  0.30 * k0, 0.20 * k0, 0.40);
+      setArm(B, 'right', 0.30 * k0, 0.20 * k0, 0.40);
+    } else if (tt <= 1.06) {
+      const u = (tt - 0.14) / 0.92;
+      const ease = u * u * (3 - 2 * u);
+      const env = Math.sin(u * Math.PI);
+      targetYawDeg = baseYaw + ease * 360;
+      rootY = 0.16 * env;
+      rootRoll = 0.09 * Math.sin(ease * Math.PI * 2);
+      setArm(B, 'left',  1.15, 0.16, 0.36);
+      setArm(B, 'right', 1.15, 0.16, 0.36);
+      setLeg(B, 'left',  0.05, 0.04, 0.05);
+      setLeg(B, 'right', -0.25 * env, 0.08, 0.95 * env);
+    } else {
+      setArm(B, 'left',  0.25, 0.15, 0.85);
+      setArm(B, 'right', 1.55, 0.35, 0.55);
+    }
+  }
+  // ---- B. 12 大专属 3D 动作编舞 ----
+  else if (st === 'choreo' && ch) {
+    const u = Math.min(1, ct / cdur);
+    const env = Math.sin(u * Math.PI);
+    rootRoll = 0;
+
+    if (ch === 'happy') {
+      expr.happy = 1.0; expr.blink = 0; tailBoost = 1.4;
+      const jump = Math.abs(Math.sin(ct * Math.PI * 1.35));
+      rootY = 0.20 * jump;
+      targetYawDeg = baseYaw + 24 * Math.sin(ct * 4.5) * env;
+      const w = Math.sin(ct * 14);
+      setArm(B, 'left',  1.52 + 0.24 * w, 0.22, 0.52);
+      setArm(B, 'right', 1.52 - 0.24 * w, 0.22, 0.52);
+      setLeg(B, 'left',  0.42 * jump, 0.08, 0.72 * jump);
+      setLeg(B, 'right', 0.28 * jump, 0.08, 0.56 * jump);
+      B.head = [0.06, 0, 0.16 * Math.sin(ct * 7.5)];
+    } else if (ch === 'shy') {
+      expr.relaxed = 0.95; expr.happy = 0.35; expr.blink = 0; tailBoost = 0.8;
+      const wig = Math.sin(ct * 6.5);
+      targetYawDeg = baseYaw + 20 * wig * env;
+      B.spine = [-0.06 * env, 0.12 * wig * env, 0.08 * wig * env];
+      B.head = [-0.14 * env, -0.10 * wig * env, 0.20 * env];
+      setArm(B, 'left',  0.72 * env, 0.95 * env, 1.48 * env);
+      setArm(B, 'right', 0.72 * env, 0.95 * env, 1.48 * env);
+      setLeg(B, 'left',  0.04, 0.02, 0.08 * env);
+      setLeg(B, 'right', 0.04, 0.02, 0.08 * env);
+    } else if (ch === 'work') {
+      if (ct < cdur - 0.55) {
+        expr.happy = 0.1; expr.relaxed = 0.25;
+        rootY = 0.07 + 0.025 * Math.sin(ct * 4.0);
+        targetYawDeg = baseYaw + 14 * Math.sin(ct * 1.4);
+        const tap = Math.sin(ct * 24);
+        setArm(B, 'left',  0.40 + 0.10 * tap, 0.82, 1.15 + 0.20 * tap);
+        setArm(B, 'right', 0.40 - 0.10 * tap, 0.82, 1.15 - 0.20 * tap);
+        B.head = [-0.18 - 0.04 * Math.abs(Math.sin(ct * 12)), 0, 0];
+        setLeg(B, 'left',  0.26 + 0.10 * Math.sin(ct * 4.2), 0.05, 0.45);
+        setLeg(B, 'right', 0.26 - 0.10 * Math.sin(ct * 4.2), 0.05, 0.45);
+      } else {
+        expr.happy = 1.0; expr.blink = 0; tailBoost = 1.3;
+        rootY = 0.14 * Math.sin(((ct - (cdur - 0.55)) / 0.55) * Math.PI);
+        setArm(B, 'left',  1.65, 0.25, 0.45);
+        setArm(B, 'right', 1.65, 0.25, 0.45);
+      }
+    } else if (ch === 'eat') {
+      expr.happy = 0.85; expr.blink = 0; tailBoost = 1.1;
+      const chew = 0.5 + 0.5 * Math.sin(ct * 13);
+      expr.aa = 0.50 * chew;
+      expr.ou = 0.22 * (1 - chew);
+      B.head = [-0.06 * chew, 0, 0.14 * Math.sin(ct * 5.2)];
+      setArm(B, 'left',  0.62 + 0.12 * chew, 0.92, 1.42);
+      setArm(B, 'right', 0.62 + 0.12 * chew, 0.92, 1.42);
+    } else if (ch === 'grab') {
+      expr.surprised = 1.0; expr.aa = 0.48; expr.happy = 0; expr.blink = 0; tailBoost = 1.8;
+      const lift = ct < 2.08 ? Math.min(1, ct / 0.25) : Math.max(0, 1 - (ct - 2.08) / 0.18);
+      rootY = 0.20 * lift;
+      rootRoll = -0.22 * Math.sin(ct * 9.0) * lift;
+      targetYawDeg = baseYaw + 22 * Math.sin(ct * 6.0) * lift;
+      const fl = Math.sin(ct * 20), kk = Math.sin(ct * 24);
+      setArm(B, 'left',  1.35 + 0.35 * fl, 0.30, 0.65);
+      setArm(B, 'right', 1.35 - 0.35 * fl, 0.30, 0.65);
+      setLeg(B, 'left',  0.55 * kk, 0.08, 0.65 + 0.40 * Math.max(0, kk));
+      setLeg(B, 'right', -0.55 * kk, 0.08, 0.65 + 0.40 * Math.max(0, -kk));
+    } else if (ch === 'sleep') {
+      expr.blink = 1.0; expr.relaxed = 0.55; expr.happy = 0.15;
+      const es = Math.min(1, ct / 0.6);
+      rootY = (0.06 + 0.022 * Math.sin(ct * 2.2)) * es;
+      rootRoll = 0.08 * Math.sin(ct * 1.8) * es;
+      B.head = [-0.22 * es, 0, 0.24 * es];
+      setArm(B, 'left',  0.22 * es, 0.48 * es, 0.92 * es);
+      setArm(B, 'right', 0.22 * es, 0.48 * es, 0.92 * es);
+      setLeg(B, 'left',  0.45 * es, 0.08, 0.95 * es);
+      setLeg(B, 'right', 0.45 * es, 0.08, 0.95 * es);
+    } else if (ch === 'hop') {
+      expr.happy = 1.0; expr.blink = 0; tailBoost = 1.3;
+      const air = (ct > 0.12 && ct < 1.86) ? Math.abs(Math.sin(ct * Math.PI * 1.6)) : 0;
+      rootY = 0.24 * air * (ct > 1.2 ? 1.2 : 0.78);
+      setArm(B, 'left',  0.15 + 1.55 * air, 0.22 * air, 0.45);
+      setArm(B, 'right', 0.15 + 1.55 * air, 0.22 * air, 0.45);
+      setLeg(B, 'left',  0.48 * air, 0.10 * air, 0.95 * air);
+      setLeg(B, 'right', 0.35 * air, 0.10 * air, 0.80 * air);
+    } else if (ch === 'dance') {
+      expr.happy = 1.0; expr.blink = 0; tailBoost = 1.6;
+      const ph = ct * Math.PI / 0.42;
+      const alt = Math.sin(ph);
+      const pump = Math.abs(Math.sin(ph));
+      rootY = 0.09 * pump * Math.max(0.3, env);
+      rootX = 0.05 * alt * Math.max(0.3, env);
+      targetYawDeg = baseYaw + 26 * alt * Math.max(0.3, env);
+      B.hips = [0, 0.18 * alt, -0.09 * alt];
+      B.spine = [0.04, 0.22 * alt, 0.10 * alt];
+      B.head = [0.04, -0.24 * alt, 0.20 * alt];
+      if (alt >= 0) {
+        setArm(B, 'left',  1.62 + 0.22 * Math.sin(ph * 2), 0.28, 0.45);
+        setArm(B, 'right', 0.42, 0.45, 1.15);
+      } else {
+        setArm(B, 'left',  0.42, 0.45, 1.15);
+        setArm(B, 'right', 1.62 + 0.22 * Math.sin(ph * 2), 0.28, 0.45);
+      }
+      setLeg(B, 'left',  0.60 * Math.max(0, alt), 0.08, 0.96 * Math.max(0, alt));
+      setLeg(B, 'right', 0.60 * Math.max(0, -alt), 0.08, 0.96 * Math.max(0, -alt));
+    } else if (ch === 'bubble_blow') {
+      if (ct < 2.15) {
+        expr.ou = 0.85; expr.happy = 0.2;
+        B.spine = [-0.08, 0, 0];
+        setArm(B, 'left',  0.55, 0.85, 1.10);
+        setArm(B, 'right', 0.55, 0.85, 1.10);
+      } else {
+        expr.happy = 1.0; expr.blink = 0; tailBoost = 1.3;
+        rootY = 0.14 * Math.sin(Math.min(1, (ct - 2.15) / 0.6) * Math.PI);
+        setArm(B, 'left',  1.58, 0.25, 0.42);
+        setArm(B, 'right', 1.58, 0.25, 0.42);
+      }
+    } else if (ch === 'surf') {
+      expr.happy = 0.95; expr.blink = 0; tailBoost = 1.4;
+      const wv = Math.sin(ct * 8.5);
+      const dir = Math.cos(u * Math.PI * 2) >= 0 ? 1 : -1;
+      targetYawDeg = baseYaw + dir * 46 * env;
+      rootY = (0.09 + 0.035 * wv) * env;
+      rootRoll = -0.18 * dir * env;
+      setArm(B, 'left',  1.12 + 0.22 * wv, 0.10, 0.22);
+      setArm(B, 'right', 1.12 - 0.22 * wv, 0.10, 0.22);
+      setLeg(B, 'left',  0.38, 0.16, 0.55);
+      setLeg(B, 'right', -0.22, 0.16, 0.42);
+    } else if (ch === 'heart_beam') {
+      if (ct < 0.42) {
+        expr.relaxed = 0.7; expr.happy = 0.5; expr.blink = 0;
+        const k0 = ct / 0.42;
+        B.spine = [0.10 * k0, 0, 0];
+        setArm(B, 'left',  0.55 * k0, 0.95 * k0, 1.45 * k0);
+        setArm(B, 'right', 0.55 * k0, 0.95 * k0, 1.45 * k0);
+      } else {
+        expr.happy = 1.0; expr.blink = 0; tailBoost = 1.5;
+        const k1 = Math.min(1, (ct - 0.42) / 0.25);
+        B.spine = [-0.10 * k1, 0, 0];
+        setArm(B, 'left',  1.05 * k1, 1.25 * k1, 0.18);
+        setArm(B, 'right', 1.05 * k1, 1.25 * k1, 0.18);
+        setLeg(B, 'right', -0.25 * k1, 0.08, 0.98 * k1);
+      }
+    } else if (ch === 'pout') {
+      expr.angry = 0.95; expr.happy = 0;
+      if (ct < 1.85) {
+        setArm(B, 'left',  0.52, -0.15, 1.38);
+        setArm(B, 'right', 0.52, -0.15, 1.38);
+        for (const [idx, tm] of [[0, 0.25], [1, 0.78], [2, 1.32]]) {
+          if (ct - tm >= 0 && ct - tm < 0.34) {
+            const lf = Math.sin(((ct - tm) / 0.34) * Math.PI);
+            rootY = 0.08 * lf;
+            if (idx % 2 === 0) setLeg(B, 'left',  0.80 * lf, 0.08, 1.15 * lf);
+            else               setLeg(B, 'right', 0.80 * lf, 0.08, 1.15 * lf);
+          }
+        }
+      } else {
+        const e2 = Math.sin(((ct - 1.85) / 0.80) * Math.PI);
+        targetYawDeg = baseYaw - 62 * e2;
+        B.head = [0, 0.32 * e2, 0.10 * e2];
+        setArm(B, 'left',  0.38 * e2, 0.78 * e2, 1.48 * e2);
+        setArm(B, 'right', 0.38 * e2, 0.78 * e2, 1.48 * e2);
+      }
+    }
+  }
+  // ---- C. 日常交互与自主行为 ----
+  else if (st === 'walk') {
+    const stride = Math.sin(now * 9.5);
+    targetYawDeg = baseYaw + (petState.facing >= 0 ? 44 : -44);
+    rootY = Math.abs(stride) * 0.045;
+    setLeg(B, 'left',  0.56 * stride, 0.04, 0.65 * Math.max(0, -stride) + 0.10);
+    setLeg(B, 'right', -0.56 * stride, 0.04, 0.65 * Math.max(0, stride) + 0.10);
+    setArm(B, 'left',  0.18, -0.55 * stride, 0.35);
+    setArm(B, 'right', 0.18,  0.55 * stride, 0.35);
+    B.head = [0, petState.facing >= 0 ? 0.28 : -0.28, 0];
+  } else if (st === 'drag' || st === 'throw') {
+    expr.surprised = 1.0; expr.aa = 0.45; expr.happy = 0; expr.blink = 0; tailBoost = 1.6;
+    const fl = Math.sin(now * 18), kk = Math.sin(now * 22);
+    setArm(B, 'left',  1.32 + 0.32 * fl, 0.25, 0.58);
+    setArm(B, 'right', 1.32 - 0.32 * fl, 0.25, 0.58);
+    setLeg(B, 'left',  0.52 * kk, 0.08, 0.60 + 0.38 * Math.max(0, kk));
+    setLeg(B, 'right', -0.52 * kk, 0.08, 0.60 + 0.38 * Math.max(0, -kk));
+  } else if (st === 'pat' || st === 'pat_hold' || st === 'cheek') {
+    expr.happy = 0.40; expr.relaxed = 0.90; expr.blink = 0; tailBoost = 1.2;
+    const sw = Math.sin(now * 5.2);
+    B.head = [-0.10, -petState.look_x * 0.16, 0.18 + 0.08 * sw];
+    setArm(B, 'left',  0.50, 0.68, 1.10);
+    setArm(B, 'right', 0.50, 0.68, 1.10);
+  } else if (st === 'welcome') {
+    expr.happy = 0.95; expr.blink = 0; tailBoost = 1.1;
+    const wave = Math.sin(now * 10.5);
+    rootY = 0.03 * Math.abs(wave);
+    B.head = [0.04, -0.06, 0.12 + 0.05 * wave];
+    setArm(B, 'right', 1.48 + 0.22 * wave, 0.35, 0.72 + 0.20 * wave);
+    setArm(B, 'left',  0.22, 0.18, 0.55);
+  } else if (st === 'celebrate' || st === 'joy' || st === 'tickle') {
+    expr.happy = 1.0; expr.blink = 0; tailBoost = 1.5;
+    const w = Math.sin(now * 13);
+    rootY = Math.abs(w) * 0.08;
+    setArm(B, 'left',  1.48 + 0.25 * w, 0.25, 0.55);
+    setArm(B, 'right', 1.48 - 0.25 * w, 0.25, 0.55);
+  } else if (st === 'tail_shock') {
+    expr.surprised = 1.0; expr.aa = 0.5; expr.happy = 0; expr.blink = 0; tailBoost = 2.4;
+    setArm(B, 'left',  1.38, 0.35, 0.75);
+    setArm(B, 'right', 1.38, 0.35, 0.75);
+    setLeg(B, 'left',  0.38, 0.10, 0.65);
+  } else if (st === 'sleep') {
+    expr.blink = 1.0; expr.relaxed = 0.55; expr.happy = 0.1;
+    B.head = [-0.20, 0, 0.22];
+    setArm(B, 'left',  0.18, 0.42, 0.78);
+    setArm(B, 'right', 0.18, 0.42, 0.78);
+  } else if (st === 'work' || st === 'think') {
+    expr.happy = 0.15;
+    const tap = st === 'work' ? Math.sin(now * 22) : Math.sin(now * 3);
+    setArm(B, 'left',  0.40 + 0.08 * tap, 0.76, 1.12 + 0.18 * tap);
+    setArm(B, 'right', 0.40 - 0.08 * tap, 0.76, 1.12 - 0.18 * tap);
+    B.head = [-0.15, -petState.look_x * 0.15, 0];
+  } else if (st === 'eat' || st === 'feed_hover') {
+    expr.happy = 0.80; expr.blink = 0; tailBoost = 1.0;
+    const chew = 0.5 + 0.5 * Math.sin(now * 12);
+    expr.aa = 0.45 * chew;
+    setArm(B, 'left',  0.58, 0.88, 1.35);
+    setArm(B, 'right', 0.58, 0.88, 1.35);
+  }
+
+  // 平滑更新全身根节点
+  const targetYawRad = THREE.MathUtils.degToRad(targetYawDeg);
+  if (petState.twirl_active) {
+    smoothYaw = targetYawRad;
+  } else {
+    let diff = ((targetYawRad - smoothYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    smoothYaw += diff * Math.min(1, dt * 10);
+  }
+
+  stageRoot.position.set(rootX, baseOffsetY + rootY, 0);
+  stageRoot.rotation.set(rootPitch, smoothYaw, rootRoll);
+  stageRoot.scale.set(sx, sy, sx);
+
+  const kBone = Math.min(1, dt * 13);
+  if (currentVRM) {
+    for (const [bName, rot] of Object.entries(B)) {
+      lerpBone(currentVRM, bName, rot[0], rot[1], rot[2], kBone);
+    }
+    setExprSmooth(currentVRM, expr, Math.min(1, dt * 15));
+    currentVRM.update(dt);
+  } else if (genericRig) {
+    updateGenericRigFromPose(genericRig, B, now, kBone, tailBoost);
+    let activeExprMode = 'normal';
+    if (whaleFaceFX) {
+      activeExprMode = whaleFaceFX.redraw(expr, st, ch, petState.expr_override || '');
+    }
+    if (whaleEmblems) {
+      whaleEmblems.update(activeExprMode, now);
+    }
+    if (whaleAccGroup) {
+      const isSleeping = (activeExprMode === 'sleep');
+      if (whaleAccGroup.sleepMask) {
+        whaleAccGroup.sleepMask.visible = isSleeping;
+      }
+      if (whaleAccGroup.items.sunglasses && desiredAccessory === 'sunglasses') {
+        whaleAccGroup.items.sunglasses.visible = !isSleeping;
+      }
+      if (whaleAccGroup.items.halo && whaleAccGroup.items.halo.visible) {
+        whaleAccGroup.items.halo.position.y = 0.455 + 0.012 * Math.sin(now * 3.5);
+      }
+    }
+  }
+  if (currentMixer) {
+    currentMixer.update(dt);
+  }
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+window.addEventListener('resize', () => {
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+});
+
+// ================= 5. Python 桥接 API =================
+window.petAPI = {
+  loadModel,
+  setState(patch) {
+    Object.assign(petState, patch);
+  },
+  setOutfit(url, outfitId) {
+    applyOutfitTexture(url, outfitId);
+  },
+  setAccessory(accId) {
+    desiredAccessory = accId || 'none';
+    if (whaleAccGroup) whaleAccGroup.setVisible(desiredAccessory);
+  },
+  isReady() {
+    return modelReady;
+  },
+  getModelInfo() {
+    return window.__petModelInfo || null;
+  },
+};
+
+const qs = new URLSearchParams(window.location.search);
+const initOutfit = qs.get('outfit');
+const initOutfitId = qs.get('outfit_id');
+const initAcc = qs.get('acc');
+if (initOutfit) desiredOutfitUrl = initOutfit;
+if (initOutfitId) desiredOutfitId = initOutfitId;
+if (initAcc) desiredAccessory = initAcc;
+const initModel = qs.get('model');
+if (initModel) {
+  loadModel(initModel).catch(() => {});
+}
+</script>
+</body>
+</html>
