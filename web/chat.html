@@ -6,76 +6,76 @@
 <title>Ocean Whale Chat Stream</title>
 <style>
   :root, [data-theme="ocean"] {
-    --bg-top: rgba(242, 250, 255, 0.72);
-    --bg-bot: rgba(226, 244, 255, 0.62);
-    --user-bg: linear-gradient(135deg, #4fb2f6 0%, #2b89e4 100%);
-    --user-shadow: rgba(43, 137, 228, 0.25);
-    --bot-bg: rgba(255, 255, 255, 0.92);
-    --bot-border: rgba(173, 217, 247, 0.85);
-    --bot-shadow: rgba(42, 114, 178, 0.10);
-    --accent: #2b89e4;
-    --accent-soft: #e4f3ff;
-    --text-main: #1e334a;
-    --text-sub: #6c87a3;
-    --code-bg: #162436;
-    --code-bar: #1f334c;
-    --inline-code-bg: #e7f3fc;
-    --inline-code-fg: #1b65a8;
-    --scroll-thumb: rgba(88, 165, 230, 0.38);
+    --bg-veil-top: rgba(244, 251, 255, 0.14);
+    --bg-veil-bot: rgba(235, 248, 255, 0.22);
+    --user-bg: linear-gradient(135deg, rgba(72, 174, 248, 0.94) 0%, rgba(36, 130, 228, 0.95) 100%);
+    --user-shadow: rgba(36, 130, 228, 0.28);
+    --bot-bg: rgba(255, 255, 255, 0.86);
+    --bot-border: rgba(190, 226, 252, 0.92);
+    --bot-shadow: rgba(34, 108, 174, 0.13);
+    --accent: #2684e2;
+    --accent-soft: rgba(226, 243, 255, 0.82);
+    --text-main: #1b3148;
+    --text-sub: #547596;
+    --code-bg: #132234;
+    --code-bar: #1d324b;
+    --inline-code-bg: rgba(226, 242, 255, 0.92);
+    --inline-code-fg: #1862a6;
+    --scroll-thumb: rgba(74, 156, 226, 0.42);
   }
   [data-theme="cat"] {
-    --bg-top: rgba(255, 245, 250, 0.76);
-    --bg-bot: rgba(255, 232, 243, 0.64);
-    --user-bg: linear-gradient(135deg, #ff7eb3 0%, #e95492 100%);
-    --user-shadow: rgba(233, 84, 146, 0.26);
-    --bot-bg: rgba(255, 255, 255, 0.93);
-    --bot-border: rgba(252, 198, 222, 0.90);
-    --bot-shadow: rgba(210, 74, 132, 0.10);
+    --bg-veil-top: rgba(255, 224, 240, 0.46);
+    --bg-veil-bot: rgba(255, 212, 234, 0.42);
+    --user-bg: linear-gradient(135deg, rgba(255, 122, 178, 0.95) 0%, rgba(232, 78, 144, 0.96) 100%);
+    --user-shadow: rgba(232, 78, 144, 0.28);
+    --bot-bg: rgba(255, 255, 255, 0.88);
+    --bot-border: rgba(252, 198, 222, 0.92);
+    --bot-shadow: rgba(210, 74, 132, 0.12);
     --accent: #e54e8d;
-    --accent-soft: #ffe8f2;
+    --accent-soft: rgba(255, 232, 242, 0.86);
     --text-main: #3d2130;
-    --text-sub: #9b6c84;
+    --text-sub: #8b5b74;
     --code-bg: #261828;
     --code-bar: #38223a;
     --inline-code-bg: #ffeaf3;
     --inline-code-fg: #c22e6f;
-    --scroll-thumb: rgba(235, 118, 168, 0.42);
+    --scroll-thumb: rgba(235, 118, 168, 0.44);
   }
   [data-theme="coder"] {
-    --bg-top: rgba(243, 245, 255, 0.78);
-    --bg-bot: rgba(232, 237, 255, 0.66);
-    --user-bg: linear-gradient(135deg, #6366f1 0%, #4338ca 100%);
-    --user-shadow: rgba(79, 70, 229, 0.26);
-    --bot-bg: rgba(255, 255, 255, 0.95);
-    --bot-border: rgba(196, 204, 249, 0.92);
-    --bot-shadow: rgba(67, 56, 202, 0.10);
+    --bg-veil-top: rgba(230, 236, 255, 0.48);
+    --bg-veil-bot: rgba(220, 228, 255, 0.46);
+    --user-bg: linear-gradient(135deg, rgba(99, 102, 241, 0.95) 0%, rgba(67, 56, 202, 0.96) 100%);
+    --user-shadow: rgba(79, 70, 229, 0.28);
+    --bot-bg: rgba(255, 255, 255, 0.90);
+    --bot-border: rgba(196, 204, 249, 0.94);
+    --bot-shadow: rgba(67, 56, 202, 0.12);
     --accent: #4f46e5;
-    --accent-soft: #eef0ff;
+    --accent-soft: rgba(238, 240, 255, 0.86);
     --text-main: #1d2238;
-    --text-sub: #667099;
+    --text-sub: #5c668f;
     --code-bg: #0f172a;
     --code-bar: #1e293b;
     --inline-code-bg: #eceeff;
     --inline-code-fg: #4338ca;
-    --scroll-thumb: rgba(99, 102, 241, 0.36);
+    --scroll-thumb: rgba(99, 102, 241, 0.40);
   }
   [data-theme="english"] {
-    --bg-top: rgba(242, 253, 249, 0.76);
-    --bg-bot: rgba(226, 249, 240, 0.65);
-    --user-bg: linear-gradient(135deg, #2ec492 0%, #149a70 100%);
-    --user-shadow: rgba(20, 154, 112, 0.24);
-    --bot-bg: rgba(255, 255, 255, 0.93);
-    --bot-border: rgba(169, 232, 209, 0.90);
-    --bot-shadow: rgba(20, 148, 108, 0.10);
+    --bg-veil-top: rgba(226, 252, 242, 0.38);
+    --bg-veil-bot: rgba(214, 248, 236, 0.36);
+    --user-bg: linear-gradient(135deg, rgba(46, 196, 146, 0.94) 0%, rgba(20, 154, 112, 0.95) 100%);
+    --user-shadow: rgba(20, 154, 112, 0.26);
+    --bot-bg: rgba(255, 255, 255, 0.88);
+    --bot-border: rgba(169, 232, 209, 0.92);
+    --bot-shadow: rgba(20, 148, 108, 0.12);
     --accent: #13966d;
-    --accent-soft: #e2f9f1;
+    --accent-soft: rgba(226, 249, 241, 0.86);
     --text-main: #1b3830;
-    --text-sub: #5f877b;
+    --text-sub: #4d786c;
     --code-bg: #122624;
     --code-bar: #1a3835;
     --inline-code-bg: #e2f8ef;
     --inline-code-fg: #0f7d5a;
-    --scroll-thumb: rgba(46, 196, 146, 0.38);
+    --scroll-thumb: rgba(46, 196, 146, 0.40);
   }
 
   * { box-sizing: border-box; }
@@ -86,16 +86,74 @@
     width: 100%;
     overflow: hidden;
     font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
-    background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bot) 100%);
+    background: #dff3ff;
     color: var(--text-main);
     -webkit-font-smoothing: antialiased;
+    position: relative;
+  }
+
+  #bg-layer {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    background-image: url('/assets/chat_bg_ocean.jpg');
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+    pointer-events: none;
+  }
+  #bg-veil {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+    background: linear-gradient(180deg, var(--bg-veil-top) 0%, var(--bg-veil-bot) 100%);
+    pointer-events: none;
+    transition: background 0.35s ease;
+  }
+  .ambient-bubbles {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 2;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .ambient-bubbles span {
+    position: absolute;
+    bottom: -24px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 30%, rgba(255,255,255,0.92), rgba(186,232,255,0.22) 65%, rgba(255,255,255,0.06));
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.45);
+    animation: floatUp linear infinite;
+    opacity: 0;
+  }
+  .ambient-bubbles span:nth-child(1) { left: 7%;  width: 12px; height: 12px; animation-duration: 11s; animation-delay: 0s; }
+  .ambient-bubbles span:nth-child(2) { left: 22%; width: 7px;  height: 7px;  animation-duration: 9s;  animation-delay: 2.4s; }
+  .ambient-bubbles span:nth-child(3) { left: 48%; width: 10px; height: 10px; animation-duration: 13s; animation-delay: 4.1s; }
+  .ambient-bubbles span:nth-child(4) { left: 76%; width: 14px; height: 14px; animation-duration: 12s; animation-delay: 1.5s; }
+  .ambient-bubbles span:nth-child(5) { left: 90%; width: 8px;  height: 8px;  animation-duration: 10s; animation-delay: 3.3s; }
+  .ambient-bubbles span:nth-child(6) { left: 62%; width: 6px;  height: 6px;  animation-duration: 8.5s; animation-delay: 5.5s; }
+  @keyframes floatUp {
+    0%   { transform: translateY(0) translateX(0) scale(0.8); opacity: 0; }
+    12%  { opacity: 0.72; }
+    50%  { transform: translateY(-48vh) translateX(8px) scale(1.0); opacity: 0.55; }
+    88%  { opacity: 0.35; }
+    100% { transform: translateY(-102vh) translateX(-6px) scale(1.12); opacity: 0; }
   }
 
   #scroller {
+    position: relative;
+    z-index: 3;
     height: 100%;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 14px 14px 18px 14px;
+    padding: 18px 18px 22px 18px;
     scroll-behavior: smooth;
   }
   #scroller::-webkit-scrollbar { width: 6px; }
@@ -109,23 +167,25 @@
   }
 
   .welcome-card {
-    background: rgba(255, 255, 255, 0.78);
-    border: 1px solid var(--bot-border);
-    border-radius: 16px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
-    box-shadow: 0 6px 18px var(--bot-shadow);
+    background: rgba(255, 255, 255, 0.80);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 18px;
+    padding: 15px 18px;
+    margin-bottom: 16px;
+    box-shadow: 0 8px 22px var(--bot-shadow);
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     animation: fadeSlide 0.28s ease-out;
   }
   .welcome-avatar {
-    width: 46px;
-    height: 46px;
+    width: 50px;
+    height: 50px;
     border-radius: 50%;
-    border: 2px solid #ffffff;
-    box-shadow: 0 3px 10px var(--bot-shadow);
+    border: 2.5px solid #ffffff;
+    box-shadow: 0 4px 12px var(--bot-shadow);
     object-fit: cover;
     object-position: center 14%;
     background: var(--accent-soft);
@@ -133,21 +193,21 @@
   }
   .welcome-text h4 {
     margin: 0 0 4px 0;
-    font-size: 13.5px;
+    font-size: 14.5px;
     color: var(--text-main);
   }
   .welcome-text p {
     margin: 0;
-    font-size: 12px;
-    line-height: 1.5;
+    font-size: 12.5px;
+    line-height: 1.55;
     color: var(--text-sub);
   }
 
   .msg-row {
     display: flex;
     align-items: flex-end;
-    gap: 8px;
-    margin-bottom: 12px;
+    gap: 10px;
+    margin-bottom: 15px;
     animation: fadeSlide 0.22s ease-out;
   }
   .msg-row.user {
@@ -164,19 +224,19 @@
   }
 
   .avatar {
-    width: 34px;
-    height: 34px;
+    width: 38px;
+    height: 38px;
     border-radius: 50%;
     flex-shrink: 0;
-    border: 2px solid rgba(255, 255, 255, 0.95);
-    box-shadow: 0 2px 8px rgba(30, 80, 140, 0.14);
+    border: 2.5px solid rgba(255, 255, 255, 0.96);
+    box-shadow: 0 3px 10px rgba(24, 78, 138, 0.18);
     overflow: hidden;
     background: var(--accent-soft);
     display: flex;
     align-items: center;
     justify-content: center;
     font-size: 16px;
-    margin-bottom: 18px;
+    margin-bottom: 20px;
   }
   .avatar img {
     width: 100%;
@@ -203,48 +263,57 @@
   .bubble {
     position: relative;
     max-width: 100%;
-    padding: 10px 13px;
-    border-radius: 16px;
-    font-size: 13px;
-    line-height: 1.62;
+    padding: 12px 15px;
+    border-radius: 18px;
+    font-size: 14px;
+    line-height: 1.68;
     word-break: break-word;
     overflow-wrap: anywhere;
   }
   .msg-row.assistant .bubble {
     background: var(--bot-bg);
-    border: 1px solid var(--bot-border);
-    border-bottom-left-radius: 5px;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-bottom-left-radius: 6px;
     color: var(--text-main);
-    box-shadow: 0 4px 14px var(--bot-shadow);
+    box-shadow: 0 6px 18px var(--bot-shadow);
   }
   .msg-row.user .bubble {
     background: var(--user-bg);
-    border-bottom-right-radius: 5px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.32);
+    border-bottom-right-radius: 6px;
     color: #ffffff;
-    box-shadow: 0 4px 14px var(--user-shadow);
+    box-shadow: 0 6px 18px var(--user-shadow);
   }
 
   .sys-pill {
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-sub);
-    background: rgba(255, 255, 255, 0.72);
-    border: 1px solid var(--bot-border);
-    padding: 4px 12px;
+    background: rgba(255, 255, 255, 0.80);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    padding: 4px 14px;
     border-radius: 999px;
+    box-shadow: 0 2px 8px var(--bot-shadow);
   }
 
   .meta-bar {
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: 4px;
+    margin-top: 5px;
     padding: 0 2px;
-    min-height: 18px;
+    min-height: 20px;
   }
   .ts {
     font-size: 10.5px;
     color: var(--text-sub);
-    opacity: 0.85;
+    background: rgba(255, 255, 255, 0.72);
+    padding: 1px 7px;
+    border-radius: 999px;
   }
   .msg-actions {
     display: flex;
@@ -441,6 +510,11 @@
 </style>
 </head>
 <body>
+  <div id="bg-layer"></div>
+  <div id="bg-veil"></div>
+  <div class="ambient-bubbles">
+    <span></span><span></span><span></span><span></span><span></span><span></span>
+  </div>
   <div id="scroller">
     <div id="welcome" class="welcome-card">
       <img class="welcome-avatar" src="/assets/%E5%B0%8F%E8%90%9D%E8%8E%89_%E9%80%8F%E6%98%8E.png" alt="avatar" />
@@ -484,16 +558,16 @@
   }
 
   function highlightCode(code) {
-    let s = escHtml(code);
-    // Comments (# or //)
-    s = s.replace(/(^|\n)(\s*(?:#|\/\/)[^\n]*)/g, '$1<span class="tok-cmt">$2</span>');
-    // Strings
-    s = s.replace(/(&quot;[^&]*?&quot;|'[^'\n]*?')/g, '<span class="tok-str">$1</span>');
-    // Keywords
-    s = s.replace(/\b(def|class|return|import|from|if|elif|else|for|while|try|except|with|as|async|await|const|let|var|function|true|false|null|None|True|False|new|export|default)\b/g, '<span class="tok-kw">$1</span>');
-    // Numbers
-    s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
-    return s;
+    const s = escHtml(code);
+    // Single-pass tokenizer so HTML tags we emit are NEVER re-tokenized!
+    const tokenRe = /(#[^\n]*|^[ \t]*\/\/[^\n]*)|(&quot;(?:\\.|[^&\n])*?&quot;|'(?:\\.|[^'\n])*?')|\b(def|class|return|import|from|if|elif|else|for|while|try|except|with|as|async|await|const|let|var|function|true|false|null|None|True|False|new|export|default|in|and|or|not)\b|\b(\d+(?:\.\d+)?)\b/gm;
+    return s.replace(tokenRe, (m, cmt, str, kw, num) => {
+      if (cmt) return '<span class="tok-cmt">' + cmt + '</span>';
+      if (str) return '<span class="tok-str">' + str + '</span>';
+      if (kw)  return '<span class="tok-kw">' + kw + '</span>';
+      if (num) return '<span class="tok-num">' + num + '</span>';
+      return m;
+    });
   }
 
   function renderInline(text) {
@@ -780,6 +854,12 @@
   }
 
   window.chatUI = {
+    setBackground(url) {
+      const el = document.getElementById('bg-layer');
+      if (el) {
+        el.style.backgroundImage = url ? ("url('" + url + "')") : "url('/assets/chat_bg_ocean.jpg')";
+      }
+    },
     setTheme(theme, title, sub) {
       document.documentElement.setAttribute('data-theme', theme || 'ocean');
       if (title) document.getElementById('welcome-title').textContent = title;
