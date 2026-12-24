@@ -38,6 +38,23 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 AVATAR_PATH = os.path.join(BASE, "assets", "小萝莉_透明.png")
 DEFAULT_BG_PATH = os.path.join(BASE, "assets", "chat_bg_ocean.jpg")
 
+BG_PRESETS = [
+    ("ocean",   "🌊 晴空海", "chat_bg_ocean.jpg"),
+    ("sakura",  "🌸 樱花海", "chat_bg_sakura.jpg"),
+    ("starry",  "🌌 极光夜", "chat_bg_starry.jpg"),
+    ("sunset",  "🍊 橘子霞", "chat_bg_sunset.jpg"),
+    ("minimal", "🧊 极简蓝", ""),
+]
+
+BUBBLE_STYLES = [
+    ("ocean_glass", "🌊 海洋晶透"),
+    ("jelly_candy", "🍬 软糖果冻"),
+    ("sakura_lace", "🎀 樱花蕾丝"),
+    ("cyber_neon",  "⚡ 霓虹赛博"),
+    ("comic_pop",   "💬 漫画框"),
+    ("paper_note",  "📝 手账便签"),
+]
+
 PERSONA_PRESETS = [
     {
         "id": "ocean",
@@ -418,18 +435,28 @@ class DeluxeChatPanel(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAcceptDrops(True)
         desk = QDesktopWidget().availableGeometry()
-        init_w = min(680, max(540, desk.width() - 120))
-        init_h = min(780, max(600, desk.height() - 64))
+        def_w = min(920, max(680, int(desk.width() * 0.72)))
+        def_h = min(860, max(640, int(desk.height() * 0.90)))
+        saved_w = int(self.cfg.get("chat_width", def_w) or def_w)
+        saved_h = int(self.cfg.get("chat_height", def_h) or def_h)
+        init_w = min(desk.width() - 24, max(580, saved_w))
+        init_h = min(desk.height() - 24, max(560, saved_h))
         self.resize(init_w, init_h)
-        self.setMinimumSize(520, 560)
-        self._bg_pixmap = QPixmap(DEFAULT_BG_PATH) if os.path.exists(DEFAULT_BG_PATH) else QPixmap()
-        self._custom_bg_url = ""
-        saved_bg = self.cfg.get("chat_custom_bg", "")
-        if saved_bg:
-            custom_p = os.path.join(BASE, "assets", saved_bg)
-            if os.path.isfile(custom_p):
-                self._bg_pixmap = QPixmap(custom_p)
-                self._custom_bg_url = f"/assets/{saved_bg}"
+        self.setMinimumSize(560, 540)
+        self._is_max = False
+        self._normal_geo = None
+        self._bg_cache_key = None
+        self._bg_cache_pm = QPixmap()
+        self._resize_save_timer = QTimer(self)
+        self._resize_save_timer.setSingleShot(True)
+        self._resize_save_timer.timeout.connect(self._persist_window_size)
+
+        self.bg_id = self.cfg.get("chat_bg_id", "ocean")
+        self.bg_veil = float(self.cfg.get("chat_bg_veil", 0.16))
+        self.bubble_style = self.cfg.get("chat_bubble_style", "ocean_glass")
+        self._bg_pixmap = QPixmap()
+        self._bg_url = "/assets/chat_bg_ocean.jpg"
+        self._load_bg_state()
 
         self.memory = self._load_memory()
         self.busy = False
@@ -548,6 +575,15 @@ class DeluxeChatPanel(QWidget):
         h_lay.addLayout(title_col, 1)
 
         # 顶栏右侧快捷图标按钮
+        self.studio_btn = QPushButton("🎨 装扮")
+        self.studio_btn.setObjectName("studioToggleBtn")
+        self.studio_btn.setCheckable(True)
+        self.studio_btn.setFixedHeight(28)
+        self.studio_btn.setCursor(Qt.PointingHandCursor)
+        self.studio_btn.setToolTip("个性化装扮：切换 5 套水彩背景 / 上传自定义背景 / 6 款聊天气泡风格")
+        self.studio_btn.toggled.connect(self._toggle_studio_bar)
+        h_lay.addWidget(self.studio_btn)
+
         self.follow_btn = QPushButton("📌")
         self.follow_btn.setObjectName("iconBtn")
         self.follow_btn.setCheckable(True)
@@ -568,6 +604,11 @@ class DeluxeChatPanel(QWidget):
         self.search_btn.setToolTip("搜索聊天历史 (Ctrl+F)")
         self.search_btn.toggled.connect(self._toggle_search_bar)
 
+        self.max_btn = QPushButton("□")
+        self.max_btn.setObjectName("iconBtn")
+        self.max_btn.setToolTip("放大 / 还原聊天窗尺寸（也可双击顶栏）")
+        self.max_btn.clicked.connect(self.toggle_maximize)
+
         self.more_btn = QPushButton("⋯")
         self.more_btn.setObjectName("iconBtn")
         self.more_btn.setToolTip("更多功能：透明度 / 导出 Markdown / 清空记忆")
@@ -578,7 +619,7 @@ class DeluxeChatPanel(QWidget):
         self.close_btn.setToolTip("收起对话框（可按 Alt+Q 或双击小鲸鱼再次打开）")
         self.close_btn.clicked.connect(self.hide)
 
-        for b in (self.follow_btn, self.tts_btn, self.search_btn, self.more_btn, self.close_btn):
+        for b in (self.follow_btn, self.tts_btn, self.search_btn, self.max_btn, self.more_btn, self.close_btn):
             b.setFixedSize(28, 28)
             b.setCursor(Qt.PointingHandCursor)
             h_lay.addWidget(b)
@@ -638,15 +679,85 @@ class DeluxeChatPanel(QWidget):
         sb_lay.addWidget(btn_close_s)
         lay.addWidget(self.search_bar)
 
-        # ---- 4. PyQtWebEngine 真气泡 Markdown 对话区 ----
+        # ---- 3.5 可折叠「🎨 聊天室装扮工坊」（背景图切换/自定义 + 6 款个性气泡实时预览） ----
+        self.studio_bar = QFrame()
+        self.studio_bar.setObjectName("studioBar")
+        self.studio_bar.setVisible(False)
+        st_lay = QVBoxLayout(self.studio_bar)
+        st_lay.setContentsMargins(10, 8, 10, 8)
+        st_lay.setSpacing(6)
+
+        bg_row = QHBoxLayout()
+        bg_row.setContentsMargins(0, 0, 0, 0)
+        bg_row.setSpacing(5)
+        bg_lbl = QLabel("🖼️ 背景")
+        bg_lbl.setObjectName("studioLbl")
+        bg_row.addWidget(bg_lbl)
+
+        self._bg_btns = {}
+        for bid, blabel, _bf in BG_PRESETS:
+            btn = QPushButton(blabel)
+            btn.setObjectName("studioChip")
+            btn.setCheckable(True)
+            btn.setChecked(bid == self.bg_id)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, x=bid: self._select_bg_preset(x))
+            self._bg_btns[bid] = btn
+            bg_row.addWidget(btn)
+
+        self.custom_bg_btn = QPushButton("📁 自定义")
+        self.custom_bg_btn.setObjectName("studioChip")
+        self.custom_bg_btn.setCheckable(True)
+        self.custom_bg_btn.setChecked(self.bg_id == "custom")
+        self.custom_bg_btn.setCursor(Qt.PointingHandCursor)
+        self.custom_bg_btn.clicked.connect(self._pick_custom_bg)
+        self._bg_btns["custom"] = self.custom_bg_btn
+        bg_row.addWidget(self.custom_bg_btn)
+
+        bg_row.addStretch()
+        self.veil_lbl = QLabel(f"柔光 {int(self.bg_veil * 100)}%")
+        self.veil_lbl.setObjectName("hintLbl")
+        self.veil_slider = QSlider(Qt.Horizontal)
+        self.veil_slider.setRange(0, 75)
+        self.veil_slider.setValue(int(self.bg_veil * 100))
+        self.veil_slider.setFixedWidth(84)
+        self.veil_slider.setToolTip("调节背景柔和遮罩，让文字在任何壁纸上都清晰好读")
+        self.veil_slider.valueChanged.connect(self._on_veil_changed)
+        bg_row.addWidget(self.veil_lbl)
+        bg_row.addWidget(self.veil_slider)
+        st_lay.addLayout(bg_row)
+
+        bub_row = QHBoxLayout()
+        bub_row.setContentsMargins(0, 0, 0, 0)
+        bub_row.setSpacing(5)
+        bub_lbl = QLabel("💬 气泡")
+        bub_lbl.setObjectName("studioLbl")
+        bub_row.addWidget(bub_lbl)
+
+        self._bubble_btns = {}
+        for sid, slabel in BUBBLE_STYLES:
+            btn = QPushButton(slabel)
+            btn.setObjectName("studioChip")
+            btn.setCheckable(True)
+            btn.setChecked(sid == self.bubble_style)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, x=sid: self._select_bubble_style(x))
+            self._bubble_btns[sid] = btn
+            bub_row.addWidget(btn)
+        bub_row.addStretch()
+        st_lay.addLayout(bub_row)
+
+        lay.addWidget(self.studio_bar)
+
+        # ---- 4. PyQtWebEngine 真气泡 Markdown 对话区（关闭 WebView 透明回读，确保 60fps 丝滑滚动！） ----
         self.web_frame = QFrame()
         self.web_frame.setObjectName("webFrame")
         wf_lay = QVBoxLayout(self.web_frame)
-        wf_lay.setContentsMargins(1, 1, 1, 1)
+        wf_lay.setContentsMargins(2, 2, 2, 2)
 
         self.web = QWebEngineView()
-        self.web.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.web.page().setBackgroundColor(Qt.transparent)
+        self.web.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.web.page().setBackgroundColor(QColor("#dff3ff"))
         self.web.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
         self.web.setContextMenuPolicy(Qt.NoContextMenu)
 
@@ -780,6 +891,22 @@ class DeluxeChatPanel(QWidget):
                 background:#ffffff; border:1px solid #b8dcf5; selection-background-color:#e0f2ff;
                 selection-color:#154b82; padding:3px;
             }}
+            QPushButton#studioToggleBtn {{
+                background:rgba(255,255,255,220); color:{acc}; border:1px solid #b5dcf7;
+                border-radius:9px; font-size:11.5px; font-weight:bold; padding:0 10px;
+            }}
+            QPushButton#studioToggleBtn:hover {{ background:#ffffff; border-color:{acc}; }}
+            QPushButton#studioToggleBtn:checked {{ background:{acc}; color:#ffffff; border-color:{acc}; }}
+            QFrame#studioBar {{
+                background:rgba(255,255,255,228); border:1.5px solid #bfe0f8; border-radius:12px;
+            }}
+            QLabel#studioLbl {{ color:#204c7a; font-size:11.5px; font-weight:bold; background:transparent; min-width:54px; }}
+            QPushButton#studioChip {{
+                background:#f2f9ff; color:#2b5c8a; border:1px solid #c6e2f7;
+                border-radius:9px; padding:3px 8px; font-size:11px;
+            }}
+            QPushButton#studioChip:hover {{ background:#dff1ff; border-color:{acc}; }}
+            QPushButton#studioChip:checked {{ background:{acc}; color:#ffffff; border-color:{acc}; font-weight:bold; }}
             QPushButton#iconBtn {{
                 background:rgba(255,255,255,195); color:#2a6094; border:1px solid rgba(176,214,244,200);
                 border-radius:9px; font-size:13px; padding:0px;
@@ -848,36 +975,74 @@ class DeluxeChatPanel(QWidget):
         p.setBrush(QColor(22, 74, 134, 34))
         p.drawRoundedRect(outer_r.adjusted(2, 5, 2, 5), 22, 22)
 
-        # 2. 整张海洋插画作为外框毛玻璃基底，让顶栏/消息区/底栏融为一体！
+        # 2. 整张海洋插画作为外框毛玻璃基底（带缩放缓存，避免每次重绘重复缩放卡顿！）
         card_r = QRectF(self.card.geometry())
+        cw, ch = max(1, int(card_r.width())), max(1, int(card_r.height()))
         clip = QPainterPath()
         clip.addRoundedRect(card_r, 20, 20)
         p.save()
         p.setClipPath(clip)
         if not self._bg_pixmap.isNull():
-            scaled = self._bg_pixmap.scaled(
-                int(card_r.width()), int(card_r.height()),
-                Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-            )
-            sx = max(0, (scaled.width() - int(card_r.width())) // 2)
-            sy = max(0, (scaled.height() - int(card_r.height())) // 2)
-            p.drawPixmap(int(card_r.left()), int(card_r.top()), scaled, sx, sy, int(card_r.width()), int(card_r.height()))
+            key = (cw, ch, id(self._bg_pixmap), self.bg_id)
+            if self._bg_cache_key != key:
+                scaled = self._bg_pixmap.scaled(cw, ch, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                sx = max(0, (scaled.width() - cw) // 2)
+                sy = max(0, (scaled.height() - ch) // 2)
+                self._bg_cache_pm = scaled.copy(sx, sy, cw, ch)
+                self._bg_cache_key = key
+            p.drawPixmap(int(card_r.left()), int(card_r.top()), self._bg_cache_pm)
         else:
             grad = QLinearGradient(card_r.topLeft(), card_r.bottomLeft())
-            grad.setColorAt(0.0, QColor("#e6f6ff"))
-            grad.setColorAt(1.0, QColor("#cce9ff"))
+            grad.setColorAt(0.0, QColor("#eef8ff"))
+            grad.setColorAt(1.0, QColor("#cfe9ff"))
             p.fillRect(card_r, grad)
         # 按当前人设铺一层细腻微光薄纱
         veil_map = {
             "ocean": QColor(242, 250, 255, 62),
-            "cat": QColor(255, 224, 240, 118),
-            "coder": QColor(230, 236, 255, 118),
-            "english": QColor(224, 250, 240, 96),
+            "cat": QColor(255, 224, 240, 110),
+            "coder": QColor(230, 236, 255, 110),
+            "english": QColor(224, 250, 240, 92),
             "custom": QColor(242, 250, 255, 62),
         }
         p.fillRect(card_r, veil_map.get(self.preset_id, QColor(242, 250, 255, 62)))
         p.restore()
         p.end()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if not self._is_max:
+            self._resize_save_timer.start(450)
+
+    def _persist_window_size(self):
+        if not self._is_max:
+            self.cfg["chat_width"] = self.width()
+            self.cfg["chat_height"] = self.height()
+            self._save_cfg(self.cfg)
+
+    def toggle_maximize(self):
+        desk = QDesktopWidget().availableGeometry(self)
+        if not self._is_max:
+            self._normal_geo = self.geometry()
+            self._is_max = True
+            self._manual_moved = True
+            self.max_btn.setText("❐")
+            mw = int(desk.width() * 0.92)
+            mh = int(desk.height() * 0.94)
+            mx = desk.left() + (desk.width() - mw) // 2
+            my = desk.top() + (desk.height() - mh) // 2
+            self.setGeometry(mx, my, mw, mh)
+        else:
+            self._is_max = False
+            self.max_btn.setText("□")
+            if self._normal_geo is not None:
+                self.setGeometry(self._normal_geo)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton and self.header.geometry().contains(self.card.mapFromParent(e.pos())):
+            self.toggle_maximize()
+            e.accept()
+            return
+        super().mouseDoubleClickEvent(e)
 
     # ---- 自定义顶栏拖拽 + Ctrl+F 快捷键 ----
     def mousePressEvent(self, e):
@@ -947,8 +1112,8 @@ class DeluxeChatPanel(QWidget):
             return
         self.web_ready = True
         p = get_preset(self.preset_id)
-        if self._custom_bg_url:
-            self._js(f"window.chatUI && window.chatUI.setBackground({json.dumps(self._custom_bg_url)});")
+        self._js(f"window.chatUI && window.chatUI.setBackground({json.dumps(self._bg_url)}, {self.bg_veil:.2f});")
+        self._js(f"window.chatUI && window.chatUI.setBubbleStyle({json.dumps(self.bubble_style)});")
         self._js(
             f"window.chatUI && window.chatUI.setTheme({json.dumps(p['theme'])}, "
             f"{json.dumps(p['welcome_title'])}, {json.dumps(p['welcome_sub'])});"
@@ -1078,43 +1243,97 @@ class DeluxeChatPanel(QWidget):
         menu.addAction("🗑️ 清除全部聊天记忆", self.clear_memory)
         menu.exec_(self.more_btn.mapToGlobal(QPoint(0, self.more_btn.height() + 4)))
 
+    def _load_bg_state(self):
+        """根据 cfg 恢复当前背景图（5 套内置或用户自定义图）。"""
+        self._bg_cache_key = None
+        if self.bg_id == "custom":
+            saved = self.cfg.get("chat_custom_bg", "")
+            p = os.path.join(BASE, "assets", saved) if saved else ""
+            if p and os.path.isfile(p):
+                self._bg_pixmap = QPixmap(p)
+                self._bg_url = f"/assets/{saved}?t={int(time.time())}"
+                return
+            self.bg_id = "ocean"
+        if self.bg_id == "minimal":
+            self._bg_pixmap = QPixmap()
+            self._bg_url = "minimal"
+            return
+        fname = "chat_bg_ocean.jpg"
+        for bid, _bl, bf in BG_PRESETS:
+            if bid == self.bg_id and bf:
+                fname = bf
+                break
+        fpath = os.path.join(BASE, "assets", fname)
+        self._bg_pixmap = QPixmap(fpath) if os.path.isfile(fpath) else QPixmap()
+        self._bg_url = f"/assets/{fname}"
+
+    def _toggle_studio_bar(self, checked):
+        self.studio_bar.setVisible(bool(checked))
+
+    def _sync_bg_buttons(self):
+        for bid, btn in self._bg_btns.items():
+            btn.blockSignals(True)
+            btn.setChecked(bid == self.bg_id)
+            btn.blockSignals(False)
+
+    def _select_bg_preset(self, bg_id):
+        self.bg_id = bg_id
+        self.cfg["chat_bg_id"] = bg_id
+        self._save_cfg(self.cfg)
+        self._load_bg_state()
+        self._sync_bg_buttons()
+        if self.web_ready:
+            self._js(f"window.chatUI && window.chatUI.setBackground({json.dumps(self._bg_url)}, {self.bg_veil:.2f});")
+        self.update()
+
+    def _on_veil_changed(self, val):
+        self.bg_veil = round(val / 100.0, 2)
+        self.veil_lbl.setText(f"柔光 {val}%")
+        self.cfg["chat_bg_veil"] = self.bg_veil
+        self._save_cfg(self.cfg)
+        if self.web_ready:
+            self._js(f"window.chatUI && window.chatUI.setVeil({self.bg_veil:.2f});")
+
+    def _select_bubble_style(self, style_id):
+        self.bubble_style = style_id
+        self.cfg["chat_bubble_style"] = style_id
+        self._save_cfg(self.cfg)
+        for sid, btn in self._bubble_btns.items():
+            btn.blockSignals(True)
+            btn.setChecked(sid == style_id)
+            btn.blockSignals(False)
+        if self.web_ready:
+            self._js(f"window.chatUI && window.chatUI.setBubbleStyle({json.dumps(style_id)});")
+
     def _pick_custom_bg(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择聊天室背景图片", "",
+            self, "选择聊天室自定义背景图片", "",
             "图片文件 (*.png *.jpg *.jpeg *.webp)",
         )
         if not path or not os.path.isfile(path):
+            self._sync_bg_buttons()
             return
         import shutil
         ext = os.path.splitext(path)[1].lower() or ".jpg"
-        dst = os.path.join(BASE, "assets", f"chat_bg_custom{ext}")
+        dst_name = f"chat_bg_custom{ext}"
+        dst = os.path.join(BASE, "assets", dst_name)
         try:
             shutil.copy2(path, dst)
-            self._bg_pixmap = QPixmap(dst)
-            url = f"/assets/chat_bg_custom{ext}?t={int(time.time())}"
-            self._custom_bg_url = url
-            self.cfg["chat_custom_bg"] = f"chat_bg_custom{ext}"
+            self.bg_id = "custom"
+            self.cfg["chat_bg_id"] = "custom"
+            self.cfg["chat_custom_bg"] = dst_name
             self._save_cfg(self.cfg)
+            self._load_bg_state()
+            self._sync_bg_buttons()
             if self.web_ready:
-                self._js(f"window.chatUI && window.chatUI.setBackground({json.dumps(url)});")
+                self._js(f"window.chatUI && window.chatUI.setBackground({json.dumps(self._bg_url)}, {self.bg_veil:.2f});")
             self.update()
         except OSError as e:
+            self._sync_bg_buttons()
             QMessageBox.warning(self, "设置背景失败", str(e))
 
     def _reset_default_bg(self):
-        self._bg_pixmap = QPixmap(DEFAULT_BG_PATH) if os.path.exists(DEFAULT_BG_PATH) else QPixmap()
-        self._custom_bg_url = ""
-        saved_bg = self.cfg.get("chat_custom_bg", "")
-        if saved_bg:
-            custom_p = os.path.join(BASE, "assets", saved_bg)
-            if os.path.isfile(custom_p):
-                self._bg_pixmap = QPixmap(custom_p)
-                self._custom_bg_url = f"/assets/{saved_bg}"
-        self.cfg.pop("chat_custom_bg", None)
-        self._save_cfg(self.cfg)
-        if self.web_ready:
-            self._js("window.chatUI && window.chatUI.setBackground('/assets/chat_bg_ocean.jpg');")
-        self.update()
+        self._select_bg_preset("ocean")
 
     def export_markdown(self):
         if not self.memory:
