@@ -25,14 +25,18 @@ os.environ.setdefault(
     "--enable-webgl --ignore-gpu-blocklist --autoplay-policy=no-user-gesture-required",
 )
 _BASE = os.path.dirname(os.path.abspath(__file__))
-_LOCAL_RT = os.path.join(_BASE, "runtime") if os.path.isdir(os.path.join(_BASE, "runtime")) else os.path.join(_BASE, ".venv")
-_RT_ASCII = r"C:\Users\Public\OceanWhalePetRT" if os.path.isdir(r"C:\Users\Public") else os.path.join(os.environ.get("LOCALAPPDATA", _BASE), "OceanWhalePetRT")
-_SITE_ASCII = os.path.join(_RT_ASCII, "Lib", "site-packages")
-if not os.path.isdir(_SITE_ASCII):
-    _SITE_ASCII = os.path.join(_LOCAL_RT, "Lib", "site-packages")
+_VENV_ASCII = r"C:\Users\Public\OceanWhalePetRT" if os.path.isdir(r"C:\Users\Public") else os.path.join(os.environ.get("LOCALAPPDATA", _BASE), "OceanWhalePetRT")
+if not os.path.exists(_VENV_ASCII):
+    try:
+        import subprocess as _sp
+        _sp.run(["cmd", "/c", "mklink", "/J", _VENV_ASCII, os.path.join(_BASE, ".venv")],
+                capture_output=True, check=False)
+    except Exception:
+        pass
+_SITE_ASCII = os.path.join(_VENV_ASCII, "Lib", "site-packages")
 if os.path.isdir(_SITE_ASCII) and _SITE_ASCII not in sys.path:
     sys.path.insert(0, _SITE_ASCII)
-_QT5_ROOT = os.path.join(_SITE_ASCII, "PyQt5", "Qt5")
+_QT5_ROOT = os.path.join(_SITE_ASCII if os.path.isdir(_SITE_ASCII) else os.path.join(_BASE, ".venv", "Lib", "site-packages"), "PyQt5", "Qt5")
 _QT_BIN = os.path.join(_QT5_ROOT, "bin")
 _QT_PLUGINS = os.path.join(_QT5_ROOT, "plugins", "platforms")
 if os.path.isdir(_QT_PLUGINS):
@@ -46,7 +50,8 @@ if os.path.isdir(_QT_BIN):
     os.environ["PATH"] = _QT_BIN + os.pathsep + _clean
 
 from PyQt5.QtCore import (
-    QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, pyqtSignal,
+    QAbstractNativeEventFilter, QObject, QPoint, QPointF, QRectF, Qt, QTimer,
+    QUrl, pyqtSignal,
 )
 from PyQt5.QtGui import (
     QBrush, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon,
@@ -61,6 +66,7 @@ from PyQt5.QtWidgets import (
 )
 
 from animations import ACTION_CATALOG, ActionChoreographer
+from chat_panel import DeluxeChatPanel
 from model_hub import (
     LocalAssetServer, MODELS_DIR, ModelHubPanel, WHALE_ACCESSORIES,
     WHALE_OUTFITS, Wardrobe3DPanel, get_accessory_by_id, get_available_models,
@@ -95,6 +101,10 @@ DEFAULT_CFG = {
     "model_id": "ocean_whale_3d",
     "outfit_id": "classic",
     "accessory_id": "pink_bow",
+    "persona_preset": "ocean",
+    "tts_enabled": False,
+    "chat_follow_pet": True,
+    "chat_opacity": 0.96,
 }
 
 EXPRESSION_CATALOG = [
@@ -349,7 +359,10 @@ def load_chat_memory():
         for item in raw:
             if (isinstance(item, dict) and item.get("role") in ("user", "assistant")
                     and isinstance(item.get("content"), str)):
-                messages.append({"role": item["role"], "content": item["content"]})
+                entry = {"role": item["role"], "content": item["content"]}
+                if isinstance(item.get("ts"), str):
+                    entry["ts"] = item["ts"]
+                messages.append(entry)
         pairs = []
         pending = None
         for message in messages:
@@ -421,7 +434,7 @@ def fetch_deepseek_balance(cfg, signals):
         signals.result.emit("余额查询暂不可用", False)
 
 
-def call_deepseek(cfg, messages, signals):
+def call_deepseek(cfg, messages, signals, cancel_event=None):
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     payload = json.dumps({"model": cfg["model"], "messages": messages, "stream": True}).encode("utf-8")
     req = urllib.request.Request(url, data=payload, method="POST")
@@ -430,6 +443,9 @@ def call_deepseek(cfg, messages, signals):
     try:
         resp = None
         for _attempt in range(2):
+            if cancel_event is not None and cancel_event.is_set():
+                signals.done.emit()
+                return
             try:
                 resp = urllib.request.urlopen(req, timeout=60)
                 break
@@ -440,6 +456,8 @@ def call_deepseek(cfg, messages, signals):
                 raise
         with resp:
             for raw in resp:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 line = raw.decode("utf-8", "ignore").strip()
                 if not line.startswith("data:"):
                     continue
@@ -1525,10 +1543,12 @@ class Pet(QWidget):
             if pt["life"] <= 0:
                 self.parts.remove(pt)
 
-        # ---- 9. 气泡跟随、同步状态到 3D WebGL 引擎并刷新前后景特效 ----
+        # ---- 9. 气泡跟随、聊天窗贴身跟随、同步状态到 3D WebGL 引擎并刷新前后景特效 ----
         if self.bubble.isVisible():
             self.bubble.step_anim(dt)
             self.bubble.anchor_to_pet(self)
+        if self.chat_panel is not None and self.chat_panel.isVisible():
+            self.chat_panel.follow_pet(self)
 
         self._push_state_to_web()
         self.update()
@@ -2145,6 +2165,8 @@ class Pet(QWidget):
             if self._moved:
                 old_x = self.x()
                 self.move(e.globalPos() - self.drag_pos)
+                if self.chat_panel is not None and self.chat_panel.isVisible():
+                    self.chat_panel.follow_pet(self)
                 dx = self.x() - old_x
                 # 虚拟弹簧角速度冲量：拖得越快，身体像被拎住领口一样自然荡秋千！
                 self.swing_vel += max(-280.0, min(280.0, -dx * 16.0))
@@ -2249,7 +2271,7 @@ class Pet(QWidget):
             QMenu::item:selected { background: #e3f4ff; color: #1967a3; }
             QMenu::separator { height: 1px; background: #e3f0f9; margin: 4px 8px; }
         """)
-        menu.addAction(QAction("💬 和她聊天 (DeepSeek)", self, triggered=self.open_chat))
+        menu.addAction(QAction("💬 和她聊天 (双击 / Alt+Q)", self, triggered=self.open_chat))
         menu.addAction(QAction("👗 换装与 3D 头饰衣橱（6套时装+5款头饰）", self, triggered=self.open_wardrobe))
 
         outfit_menu = menu.addMenu("👗 快捷换装（小鲸鱼 3D）")
@@ -2340,6 +2362,9 @@ class Pet(QWidget):
 
     def _hide_all(self):
         self.bubble.hide()
+        if self.chat_panel is not None:
+            self.chat_panel.tts.stop()
+            self.chat_panel.hide()
         self.hide()
 
     def show_pet(self):
@@ -2369,6 +2394,10 @@ class Pet(QWidget):
     def _quit(self):
         save_bond(self.bond)
         self.bubble.hide()
+        if self.chat_panel is not None:
+            self.chat_panel.tts.stop()
+            self.chat_panel.close()
+        self._unregister_global_hotkey()
         QApplication.instance().quit()
 
     def _position_bottom_right(self):
@@ -2400,41 +2429,164 @@ class Pet(QWidget):
         except Exception:
             pass
 
-    def open_chat(self):
-        self.touch()
+    def _ensure_chat_panel(self):
         if self.chat_panel is None:
-            self.chat_panel = ChatPanel(self.cfg)
+            self.chat_panel = DeluxeChatPanel(
+                cfg=self.cfg,
+                server=self.asset_server,
+                load_memory_fn=load_chat_memory,
+                save_memory_fn=save_chat_memory,
+                trim_memory_fn=trim_memory,
+                build_context_fn=build_chat_context,
+                call_deepseek_fn=call_deepseek,
+                fetch_balance_fn=fetch_deepseek_balance,
+                stream_signals_cls=StreamSignals,
+                balance_signals_cls=BalanceSignals,
+                save_cfg_fn=save_cfg,
+            )
             self.chat_panel.thinking_changed.connect(self._on_ai_thinking)
             self.chat_panel.reply_succeeded.connect(self._on_ai_replied)
             self.chat_panel.reply_failed.connect(self._on_ai_failed)
-        self.chat_panel.show()
-        self.chat_panel.raise_()
-        self.chat_panel.activateWindow()
-        self.say("抱好小蓝笔记本啦～随时听主人吩咐！💻✨", 2600)
+            self.chat_panel.emotion_detected.connect(self._on_ai_emotion)
+            self.chat_panel.pet_action_requested.connect(self._on_chat_command)
+        return self.chat_panel
+
+    def open_chat(self):
+        self.touch()
+        panel = self._ensure_chat_panel()
+        first_open = not panel.isVisible()
+        panel.show()
+        if first_open:
+            panel._manual_moved = False
+            panel.anchor_to_pet(self, force=True)
+        panel.raise_()
+        panel.activateWindow()
+        panel.inp.setFocus()
+        self.say("海洋气泡聊天室展开啦～随时听主人吩咐！💬✨", 2600)
+
+    def toggle_chat(self):
+        if self.chat_panel is not None and self.chat_panel.isVisible():
+            self.chat_panel.hide()
+        else:
+            if not self.isVisible():
+                self.show_pet()
+            self.open_chat()
 
     def _on_ai_thinking(self, thinking):
         self.ai_thinking = thinking
         if thinking:
             self.touch()
+            self.expr_override = "think"
+            self.expr_override_until = time.time() + 18.0
             self.spawn("spark", 8, origin="center")
             self.say(random.choice(LINES["work_start"]), 4000)
+            self._push_state_to_web(force=True)
+        elif self.expr_override == "think":
+            self.expr_override = ""
+            self.expr_override_until = 0.0
+
+    def _on_ai_emotion(self, mood):
+        """AI 情绪自动联动 3D 小鲸鱼表情、头顶 3D 徽章与粒子特效。"""
+        if mood == "sleep":
+            self._sleep()
+            return
+        self.expr_override = mood if mood != "normal" else ""
+        self.expr_override_until = time.time() + 5.5
+        part_map = {
+            "love": "heart", "shy": "heart", "happy": "star",
+            "yummy": "spark", "pout": "star", "surprised": "bubble",
+            "dizzy": "star", "think": "spark",
+        }
+        self.spawn(part_map.get(mood, "star"), 7, origin="head")
+        self.tail_boost = 1.6 if mood in ("love", "happy", "yummy") else 1.0
+        self._push_state_to_web(force=True)
+
+    def _on_chat_command(self, kind, arg):
+        """用户在对话框里通过自然语言直接操控 3D 小鲸鱼换装/戴头饰/做动作。"""
+        if kind == "outfit":
+            self.apply_outfit(arg)
+        elif kind == "accessory":
+            self.apply_accessory(arg)
+        elif kind == "pose":
+            if arg == "wave":
+                self.touch()
+                self.act("welcome", 2600)
+                self.trigger_hop(-6.0)
+                self.spawn("star", 6, origin="head")
+                self.say("嗨嗨主人～我在这里挥手手呢！👋🐳", 2600)
+            else:
+                self.demo_pose(arg)
+        elif kind == "feed":
+            self.feed()
+        elif kind == "pat":
+            self.pat()
+        elif kind == "sleep":
+            if arg == "on":
+                self._sleep()
+            else:
+                self._wake()
+        elif kind == "expr":
+            self.demo_expression(arg)
 
     def _on_ai_replied(self, reply):
         self.ai_thinking = False
-        self.burst = ("celebrate", time.time() + 3.0)
-        self.trigger_hop(-9.0)
-        self.spawn("confetti", 20, origin="head")
-        self.spawn("star", 8, origin="head")
-        self.sfx.play("celebrate")
-        preview = reply.replace("\n", " ").strip()
-        if len(preview) > 26:
-            preview = preview[:24] + "…"
-        self.say(preview if preview else random.choice(LINES["work_done"]), 4200)
+        if not self.sleeping:
+            self.burst = ("celebrate", time.time() + 2.4)
+            self.trigger_hop(-8.0)
+            self.spawn("confetti", 14, origin="head")
+            self.spawn("star", 6, origin="head")
+            self.sfx.play("celebrate")
+            preview = re.sub(r"```[\s\S]*?```", "[代码]", reply).replace("\n", " ").strip()
+            if len(preview) > 28:
+                preview = preview[:26] + "…"
+            self.say(preview if preview else random.choice(LINES["work_done"]), 4200)
         self._add_bond(mood=6, affection=2)
 
     def _on_ai_failed(self):
         self.ai_thinking = False
+        if self.expr_override == "think":
+            self.expr_override = ""
+            self.expr_override_until = 0.0
         self.say(random.choice(LINES["work_error"]), 3600)
+
+    def _register_global_hotkey(self):
+        """注册 Windows 全局快捷键 Alt+Q，随时随地一键唤起/收起小鲸鱼对话框。"""
+        self._hotkey_filter = None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            MOD_ALT = 0x0001
+            VK_Q = 0x51
+            HOTKEY_ID = 0x5748  # 'WH'
+            WM_HOTKEY = 0x0312
+
+            if ctypes.windll.user32.RegisterHotKey(None, HOTKEY_ID, MOD_ALT, VK_Q):
+                pet_ref = self
+
+                class _HotkeyFilter(QAbstractNativeEventFilter):
+                    def nativeEventFilter(self, event_type, message):
+                        if event_type in (b"windows_generic_MSG", "windows_generic_MSG"):
+                            msg = wintypes.MSG.from_address(int(message))
+                            if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
+                                QTimer.singleShot(0, pet_ref.toggle_chat)
+                                return True, 0
+                        return False, 0
+
+                self._hotkey_filter = _HotkeyFilter()
+                QApplication.instance().installNativeEventFilter(self._hotkey_filter)
+        except Exception:
+            self._hotkey_filter = None
+
+    def _unregister_global_hotkey(self):
+        try:
+            import ctypes
+            if getattr(self, "_hotkey_filter", None) is not None:
+                QApplication.instance().removeNativeEventFilter(self._hotkey_filter)
+                self._hotkey_filter = None
+            ctypes.windll.user32.UnregisterHotKey(None, 0x5748)
+        except Exception:
+            pass
 
     def open_settings(self):
         if self.settings is None or not self.settings.isVisible():
@@ -2466,4 +2618,5 @@ if __name__ == "__main__":
     cfg = load_cfg()
     pet = Pet(cfg)
     pet.show()
+    pet._register_global_hotkey()
     sys.exit(app.exec_())

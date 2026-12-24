@@ -167,6 +167,9 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         if clean.startswith("/models/"):
             rel = clean[len("/models/"):].lstrip("/\\")
             return os.path.join(MODELS_DIR, rel)
+        if clean.startswith("/assets/"):
+            rel = clean[len("/assets/"):].lstrip("/\\")
+            return os.path.join(BASE, "assets", rel)
         rel = clean.lstrip("/\\")
         return os.path.join(WEB_DIR, rel)
 
@@ -209,6 +212,10 @@ class LocalAssetServer:
 
     def model_url(self, model_file):
         return f"http://127.0.0.1:{self.port}/models/{urllib.parse.quote(model_file)}"
+
+    def chat_url(self, theme="ocean"):
+        q_t = urllib.parse.quote(theme or "ocean")
+        return f"http://127.0.0.1:{self.port}/chat.html?theme={q_t}"
 
 
 class ModelHubPanel(QWidget):

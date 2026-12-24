@@ -48,6 +48,20 @@
 
 ---
 
+## 💬 海洋毛玻璃气泡对话框（v1.1 豪华升级）
+
+<div align="center">
+<img src="docs/images/chat_showcase.png" alt="海洋毛玻璃气泡对话框" width="460" />
+</div>
+
+- **海洋毛玻璃无边框窗体**：自定义拖拽顶栏、圆角半透明玻璃卡片、透明度滑块与自由缩放。
+- **真·气泡对话流 + 离线 Markdown/代码高亮**：左右圆角头像气泡、语法高亮代码块与一键复制、悬停复制/朗读/重说操作条。
+- **5 套人设一键切换**：`海洋小鲸鱼 / 傲娇小猫娘 / 极客代码搭子 / 英语口语陪练 / 自定义人设`，切换后自动联动主题配色。
+- **3D 情绪与自然语言指令联动**：AI 情绪自动触发 3D 表情与头顶徽章；直接打字「换女仆装」「戴皇冠」「跳个舞」「去睡觉」即可实时控制 3D 小鲸鱼（离线可用）。
+- **丝滑交互 & 语音朗读**：自适应多行输入（`Enter` 发送、`Shift+Enter` 换行）、拖入代码/文档提问、流式「停止生成」、历史关键词搜索高亮、导出 Markdown、Windows 原生女声 TTS 朗读、贴身跟随模式，以及 **双击桌宠 / `Alt+Q` 全局快捷键** 随时唤起。
+
+---
+
 ## 📥 方式一：免安装绿色版（推荐普通玩家）
 
 如果你不想配置 Python 环境，直接前往本仓库右侧 **[Releases 页面](https://github.com/saver-user/ocean-whale-3d-pet/releases/latest)** 下载：
@@ -106,13 +120,15 @@ python pet.py
 
 ```text
 ocean-whale-3d-pet/
-├── pet.py                  # 主程序：透明置顶桌面窗口、60fps 物理、气泡、菜单与 AI 聊天
+├── pet.py                  # 主程序：透明置顶桌面窗口、60fps 物理、气泡、菜单与全局快捷键
+├── chat_panel.py           # 海洋毛玻璃无边框豪华对话框：Markdown/TTS/人设/3D指令联动
 ├── animations.py           # 全身动作编舞与状态机
 ├── model_hub.py            # 3D 模型库、换装衣橱面板与本地离线静态资源 HTTP 服务
 ├── sound_fx.py             # 异步轻量音效管理器
 ├── selfcheck.py            # 自动化健康与 3D 渲染自检脚本
 ├── web/
 │   ├── viewer.html         # Three.js + @pixiv/three-vrm 离线 3D 渲染、骨骼/表情/立体换装引擎
+│   └── chat.html           # 离线毛玻璃气泡聊天流与 Markdown/代码高亮前端
 │   └── vendor/             # 离线 Three.js / GLTFLoader / three-vrm 库
 ├── assets/
 │   ├── models/             # 16 骨骼 ocean_whale_girl.glb、换装贴图与 UV 原生表情贴图
